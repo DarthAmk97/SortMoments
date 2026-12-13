@@ -8,7 +8,7 @@
 
 A free, open-source desktop application that automatically groups your photos by the people in them using advanced face detection and recognition.
 
-<video src="https://github.com/user-attachments/assets/f30ffacf-f4f0-4550-af09-1cee316e90b4" controls width="420"> 
+<video src="https://github.com/user-attachments/assets/f00e0a57-24c2-4234-b0d4-c30f8d2d33df" controls width="420"> 
   Demo
 </video>
 
