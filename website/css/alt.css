@@ -195,7 +195,7 @@ html[lang="ur"] .hand-note {
     letter-spacing: -0.015em;
 }
 
-.brand img { width: 34px; height: 34px; border-radius: 9px; }
+.brand img { width: 34px; height: 34px; display: block; border: 0; border-radius: 0; background: transparent; }
 
 html[dir="rtl"] .brand {
     direction: ltr;

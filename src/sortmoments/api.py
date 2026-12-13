@@ -9,9 +9,11 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import os
 import pickle
 import shutil
+import threading
 
 import numpy as np
 
+from . import formats
 from . import pipeline as processphotos
 
 
@@ -27,11 +29,11 @@ class SortMomentsConfig:
     default cosine-similarity grouping without changing this config object.
     """
 
-    min_face_size: int = 80
-    min_confidence: float = 0.8
-    min_face_ratio: float = 0.01
-    foreground_ratio_threshold: float = 0.1
-    blur_threshold: float = 60
+    min_face_size: int = 50
+    min_confidence: float = 0.7
+    min_face_ratio: float = 0.005
+    foreground_ratio_threshold: float = 0.05
+    blur_threshold: float = 50
     batch_size: int = 8
     max_workers: int = 4
     similarity_threshold: float = 0.5
@@ -42,6 +44,8 @@ class SortMomentsConfig:
     session_id: Optional[str] = None
     intermediate_folder_name: str = "face_detection_output"
     final_output_folder: Optional[str] = None
+    recursive: bool = True
+    min_group_faces: int = 3
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,8 @@ class SortMomentsOrganizer:
         self,
         input_folder: str | os.PathLike[str],
         output_folder: str | os.PathLike[str] | None = None,
+        *,
+        stop_event: threading.Event | None = None,
     ) -> Mapping[str, Any]:
         return detect_faces(
             input_folder,
@@ -108,6 +114,7 @@ class SortMomentsOrganizer:
             face_model=self.face_model,
             embedding_model=self.embedding_model,
             progress_callback=self.progress_callback,
+            stop_event=stop_event,
         )
 
     def group_faces(
@@ -115,12 +122,14 @@ class SortMomentsOrganizer:
         intermediate_folder: str | os.PathLike[str],
         *,
         input_folder: str | os.PathLike[str] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> tuple[Mapping[str, Sequence[str]], Path]:
         return group_faces(
             intermediate_folder,
             input_folder=input_folder,
             config=self.config,
             grouping_model=self.grouping_model,
+            stop_event=stop_event,
         )
 
     def organize(
@@ -128,6 +137,7 @@ class SortMomentsOrganizer:
         input_folder: str | os.PathLike[str],
         *,
         work_folder: str | os.PathLike[str] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> "ProcessingResult":
         return organize_photos(
             input_folder,
@@ -137,6 +147,7 @@ class SortMomentsOrganizer:
             embedding_model=self.embedding_model,
             grouping_model=self.grouping_model,
             progress_callback=self.progress_callback,
+            stop_event=stop_event,
         )
 
 
@@ -213,22 +224,7 @@ def _normalize_groups(groups: Mapping[str, Iterable[Any]]) -> dict[str, list[str
 
 
 def _copy_unique(src: str, destination_dir: Path) -> Optional[Path]:
-    if not src:
-        return None
-    src_path = Path(src)
-    if not src_path.exists():
-        return None
-
-    destination = destination_dir / src_path.name
-    if destination.exists() and destination.resolve() != src_path.resolve():
-        stem, suffix = src_path.stem, src_path.suffix
-        counter = 2
-        while destination.exists():
-            destination = destination_dir / f"{stem}_{counter}{suffix}"
-            counter += 1
-
-    shutil.copy2(src_path, destination)
-    return destination
+    return formats.copy_unique(src, destination_dir)
 
 
 def _organize_custom_groups(
@@ -259,6 +255,7 @@ def _organize_custom_groups(
             image_face_counts[record.source_path] += 1
 
     persons_to_originals: dict[str, list[str]] = {}
+    person_rep_embeddings: dict[str, list[float]] = {}
     for person_id, face_paths in normalized_groups.items():
         person_folder = processed_folder / person_id
         person_folder.mkdir(parents=True, exist_ok=True)
@@ -276,22 +273,31 @@ def _organize_custom_groups(
             try:
                 representative = max(existing_faces, key=lambda path: Path(path).stat().st_size)
                 shutil.copy2(representative, person_folder / f"{person_id}_representative_face.jpg")
+                emb = record_by_face_path[representative].embedding
+                if emb is not None:
+                    norm = processphotos._safe_normalize_vector(np.asarray(emb, dtype=np.float32))
+                    if norm.size > 0 and float(np.linalg.norm(norm)) > 0:
+                        person_rep_embeddings[person_id] = norm.astype(np.float32).tolist()
             except OSError:
                 pass
 
         for original_path in sorted(originals):
-            _copy_unique(original_path, person_folder)
+            formats.copy_unique(original_path, person_folder)
 
-    for original_path, count in image_face_counts.items():
-        if count > 3:
-            _copy_unique(original_path, group_photos_folder)
+    for original_path, count in sorted(image_face_counts.items()):
+        if count >= config.min_group_faces:
+            formats.copy_unique(original_path, group_photos_folder)
 
     with (group_photos_folder / "README.txt").open("w", encoding="utf-8") as fh:
         fh.write("GROUP PHOTOS\n=============\n\n")
-        fh.write("This folder contains photos where more than 3 faces were detected.\n")
+        fh.write(f"This folder contains photos where {config.min_group_faces} or more faces were detected.\n")
 
     with (processed_folder / "persons_to_originals.pkl").open("wb") as fh:
         pickle.dump(persons_to_originals, fh)
+
+    if person_rep_embeddings:
+        with (processed_folder / "person_rep_embeddings.pkl").open("wb") as fh:
+            pickle.dump(person_rep_embeddings, fh)
 
     with (processed_folder / "README.txt").open("w", encoding="utf-8") as fh:
         fh.write("PHOTO ORGANIZATION BY PERSON\n")
@@ -310,6 +316,7 @@ def detect_faces(
     face_model: Any = None,
     embedding_model: Any = None,
     progress_callback: ProgressCallback | None = None,
+    stop_event: threading.Event | None = None,
 ) -> Mapping[str, Any]:
     """Detect faces and write face crops/embeddings.
 
@@ -338,6 +345,8 @@ def detect_faces(
         prefer_gpu=cfg.prefer_gpu,
         model_name=cfg.model_name,
         det_size=cfg.det_size,
+        recursive=cfg.recursive,
+        stop_event=stop_event,
     )
 
 
@@ -347,6 +356,7 @@ def group_faces(
     input_folder: str | os.PathLike[str] | None = None,
     config: SortMomentsConfig | None = None,
     grouping_model: Any = None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[Mapping[str, Sequence[str]], Path]:
     """Group previously detected faces and copy photos into person folders."""
 
@@ -361,8 +371,13 @@ def group_faces(
             similarity_threshold=cfg.similarity_threshold,
             session_id=cfg.session_id,
             final_output_folder=cfg.final_output_folder,
+            min_group_faces=cfg.min_group_faces,
+            stop_event=stop_event,
         )
-        return persons, Path(processed_folder)
+        return persons, Path(processed_folder) if processed_folder else Path()
+
+    if stop_event is not None and stop_event.is_set():
+        return {}, Path()
 
     records = _load_face_records(intermediate_path)
     groups = _call_grouping_model(grouping_model, records, cfg.similarity_threshold)
@@ -378,6 +393,7 @@ def organize_photos(
     embedding_model: Any = None,
     grouping_model: Any = None,
     progress_callback: ProgressCallback | None = None,
+    stop_event: threading.Event | None = None,
 ) -> ProcessingResult:
     """Run the full Sort Moments pipeline as an importable library call.
 
@@ -397,16 +413,28 @@ def organize_photos(
         face_model=face_model,
         embedding_model=embedding_model,
         progress_callback=progress_callback,
+        stop_event=stop_event,
     )
+
+    if stop_event is not None and stop_event.is_set():
+        return ProcessingResult(
+            persons={},
+            output_folder=Path(),
+            embeddings_file=intermediate_path / "face_embeddings_insightface.pkl",
+            person_count=0,
+            face_count=len(embeddings) if embeddings else 0,
+        )
 
     persons, processed_folder = group_faces(
         intermediate_path,
         input_folder=input_path,
         config=cfg,
         grouping_model=grouping_model,
+        stop_event=stop_event,
     )
 
-    processphotos.clean_filenames(str(processed_folder))
+    if str(processed_folder):
+        processphotos.clean_filenames(str(processed_folder))
 
     embeddings_file = intermediate_path / "face_embeddings_insightface.pkl"
     result = ProcessingResult(

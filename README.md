@@ -1,7 +1,7 @@
 # Sort Moments
 
 <p align="center">
-  <img src="sortmoments_logo_transparent.png" alt="Sort Moments transparent logo" width="260" />
+  <img src="logo.svg" alt="Sort Moments logo" width="240" />
 </p>
 
 **Organize your photos by faces using AI**
@@ -19,11 +19,13 @@ A free, open-source desktop application that automatically groups your photos by
 
 ## Features
 
-- **AI-Powered Face Detection** - Uses InsightFace with the buffalo_l model for accurate face detection and recognition
-- **Automatic Grouping** - Photos are automatically grouped by person based on face similarity
+- **AI-Powered Face Detection** - Uses InsightFace with the `buffalo_l` model for accurate face detection and recognition
+- **Broad Image Format Support** - Supports JPG, JPEG, PNG, BMP, WebP, HEIC/HEIF (`pillow-heif`), and JPEG-XL `.jxl` (`pillow-jxl-plugin`) with automatic EXIF orientation handling
+- **Recursive Subfolder Scanning** - Scans nested subfolders automatically while preserving unique filenames on collisions (disable via Settings or `--no-recursive`)
+- **Automatic Grouping & Group Photos (3+ Faces)** - Groups photos by person based on face similarity and copies photos containing **3 or more faces** into `all_group_photos/`
 - **GPU Accelerated** - Supports DirectML (any GPU on Windows), CUDA, or CPU fallback
 - **Privacy First** - All processing happens locally on your machine. No data leaves your computer
-- **Modern Interface** - Clean, dark-themed PyQt6 interface with progress tracking
+- **Modern Interface & Diagnostics** - Dark-themed PyQt6 desktop app with live progress, built-in lightbox viewer, and a **Diagnostics & Logs** panel to copy redacted Markdown summaries or export diagnostic ZIPs (logs only, never photos)
 - **Free & Open Source** - MIT licensed, free forever
 
 ---
@@ -34,8 +36,8 @@ A free, open-source desktop application that automatically groups your photos by
 
 1. Download `SortMoments.exe` from [sortmoments.com](https://sortmoments.com) or [GitHub Releases](https://github.com/DarthAmk97/SortMoments/releases)
 2. Run the executable (no installation required)
-3. Drag & drop a folder containing your photos
-4. Click "Start Processing"
+3. Drag & drop a folder containing your photos anywhere onto the window
+4. Click **Start Organizing**
 5. Done! Your photos are organized by person
 
 ### Option 2: Run from Source
@@ -56,6 +58,11 @@ pip install -r requirements.txt
 # Run the application
 python photo_organizer.py
 ```
+
+> **Windows DirectML GPU Note:** `insightface>=0.7.0` declares CPU `onnxruntime` as a pip dependency, which can overwrite `onnxruntime-directml` during installation and disable `DmlExecutionProvider`. If Windows GPU acceleration falls back to CPU, restore DirectML with:
+> ```bash
+> pip uninstall -y onnxruntime && pip install --no-deps --force-reinstall onnxruntime-directml
+> ```
 
 ### Option 3: Python Library Package (Coming Soon)
 
@@ -102,6 +109,8 @@ python sortmoments_cli.py organize "C:\path\to\photos" --output-folder "D:\sorte
 Useful options:
 
 - `--output-folder PATH` sets the final organized folder.
+- `--no-recursive` scans only the top-level folder instead of nested subfolders.
+- `--min-group-faces N` sets the minimum face count required for `all_group_photos/` (default: `3`).
 - `--dry-run` validates paths and prints the plan without writing files.
 - `--confirm` asks for an interactive confirmation before processing.
 - `--config sortmoments.json` loads defaults from JSON; CLI flags override it.
@@ -124,12 +133,15 @@ See [BUILDING.md](BUILDING.md) for detailed build instructions.
 
 ---
 
-## How It Works
+## Supported Formats & How It Works
 
-1. **Face Detection** - Scans all images in your folder and detects faces
-2. **Embedding Creation** - Creates a unique mathematical representation for each face
-3. **Clustering** - Groups similar faces together (same person)
-4. **Organization** - Copies photos into person-specific folders
+**Supported image formats:** `.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp`, `.heic`, `.heif`, and `.jxl` (JPEG-XL), with automatic EXIF orientation handling.
+
+1. **Recursive Folder Scan** - Discovers supported images across your selected folder and nested subfolders (configurable in Settings or `--no-recursive`)
+2. **Face Detection** - Scans all discovered images and detects faces
+3. **Embedding Creation** - Creates a unique mathematical representation for each face
+4. **Clustering & Group Detection** - Groups similar faces by person and identifies group photos containing **3 or more faces**
+5. **Organization** - Copies photos into person-specific folders (`rename_0`, `rename_1`, ...) and `all_group_photos/` while preserving duplicate basenames across subfolders (`stem_2.ext`)
 
 ---
 
@@ -160,6 +172,8 @@ SortMoments/
 │   └── sortmoments/
 │       ├── __init__.py
 │       ├── api.py
+│       ├── formats.py
+│       ├── logging_config.py
 │       ├── models.py
 │       └── pipeline.py
 └── tests/
@@ -222,20 +236,20 @@ your_photos_folder/
     ├── rename_1/                    # Person 2
     │   ├── rename_1_representative_face.jpg
     │   └── photo3.jpg
-    ├── all_group_photos/            # Photos with 3+ people
+    ├── all_group_photos/            # Photos with 3+ faces (min_group_faces=3)
     │   └── group_photo.jpg
     └── README.txt
 ```
 
-You can rename the folders to actual person names directly in the app!
+Photos containing **3 or more faces** are copied to `all_group_photos/` (adjustable in **Settings** or via `--min-group-faces`), and filename collisions across subfolders are safely deduplicated (for example `IMG_0001.jpg` and `IMG_0001_2.jpg`). You can rename the person folders directly in the app!
 
 ---
 
 ## Tech Stack
 
 - **GUI**: PyQt6
-- **Face Detection/Recognition**: InsightFace (buffalo_l model)
-- **Image Processing**: OpenCV, Pillow
+- **Face Detection/Recognition**: InsightFace (`buffalo_l` model)
+- **Image Processing**: OpenCV, Pillow, `pillow-heif`, `pillow-jxl-plugin`
 - **GPU Acceleration**: ONNX Runtime with DirectML/CUDA
 - **Build Tool**: PyInstaller
 
@@ -248,6 +262,13 @@ You can rename the folders to actual person names directly in the app!
 pip install -r requirements.txt
 ```
 
+### Windows DirectML GPU not active (`DmlExecutionProvider` missing)
+`insightface>=0.7.0` depends on CPU `onnxruntime`, which can overwrite `onnxruntime-directml` when installing dependencies on Windows. Reinstall `onnxruntime-directml` without overwriting it:
+```bash
+pip uninstall -y onnxruntime && pip install --no-deps --force-reinstall onnxruntime-directml
+```
+When building the Windows executable, `python build_exe.py` checks `DmlExecutionProvider` automatically and supports `--fix-directml` to repair the environment before bundling.
+
 ### InsightFace model download issues
 The model downloads automatically on first run. If issues occur:
 ```bash
@@ -255,13 +276,16 @@ python -c "from insightface.app import FaceAnalysis; app = FaceAnalysis('buffalo
 ```
 
 ### Processing is slow
-- Ensure GPU acceleration is being used (check console output)
+- Check the Hardware Status indicator in the sidebar (or **Diagnostics & Logs**) to verify whether `DirectML GPU`, `CUDA GPU`, or `CPU` is active
 - Processing time depends on the number and resolution of images
 - First run may be slower due to model loading
 
-### Error during processing
-- Click "Send Error Logs" button to report the issue
-- Check the log file location shown in the error dialog
+### Sharing Diagnostics & Logs
+If you hit an error or unexpected behavior, open **Diagnostics & Logs** from the sidebar (or from an error dialog):
+- **Copy Summary (Markdown)** copies system diagnostics and recent log lines with personal paths and usernames redacted by default
+- **Export Diagnostic ZIP** saves `summary.md`, `diagnostics.json`, and rotated log files into a shareable `.zip` (never includes your photos)
+- **Open GitHub Issue** opens a pre-filled issue template on GitHub
+- **Open Logs Folder** opens `%LOCALAPPDATA%\SortMoments\logs\sortmoments.log` on Windows (`~/.sortmoments/logs/sortmoments.log` on macOS/Linux)
 
 ---
 

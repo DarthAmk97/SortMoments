@@ -3,12 +3,18 @@ PyQt6>=6.4.0
 opencv-python>=4.7.0
 numpy>=1.21.0
 Pillow>=9.0.0
+pillow-heif>=0.16.0
+pillow-jxl-plugin>=1.3.0
 
 # Face detection and recognition (InsightFace unified pipeline)
 insightface>=0.7.0
 
 # ONNX Runtime with DirectML - works with ANY GPU (NVIDIA, AMD, Intel) on Windows
 # No CUDA installation required!
+# Note: insightface>=0.7.0 declares CPU `onnxruntime` as a dependency, which can
+# overwrite `onnxruntime-directml` during Windows pip installs and disable
+# `DmlExecutionProvider`. If CPU `onnxruntime` shadows DirectML, run:
+#   pip uninstall -y onnxruntime && pip install --no-deps --force-reinstall onnxruntime-directml
 # Windows (DirectML)
 onnxruntime-directml>=1.15.0 ; platform_system == "Windows"
 

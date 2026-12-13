@@ -1,0 +1,20 @@
+# Sort Moments
+
+> Free, open-source desktop application that organizes photo folders by face locally on Windows and macOS using InsightFace (`buffalo_l`). Zero cloud uploads, no account required, MIT licensed.
+
+## Primary Pages
+
+- [Sort Moments Homepage](https://sortmoments.com/): Desktop app overview, workflow, privacy guarantees, live stats, and Windows/macOS downloads.
+- [CLI Documentation](https://sortmoments.com/cli/): Run Sort Moments from the command line (`sortmoments_cli.py`) for dry-runs, JSON configs, and automated batch sorting.
+- [Python API Overview](https://sortmoments.com/api/): Preview of the `sortmoments` Python library surface (`organize_photos`, `SortMomentsOrganizer`, `SortMomentsConfig`).
+- [Python API How-to](https://sortmoments.com/api/how-to/): Configured runs, two-pass detection and regrouping, and custom folder control.
+- [Python API Reference](https://sortmoments.com/api/reference/): Full configuration, threshold, performance, callback, and provider protocol documentation.
+- [Model Swapping Guide](https://sortmoments.com/api/model-swapping/): Custom detector, embedder, and grouping strategy extension points.
+- [Privacy Policy](https://sortmoments.com/privacy/): Local photo processing guarantees and first-party aggregate counter/visitor policy.
+- [Archive](https://sortmoments.com/archive/): Notes and snapshot of the first-generation Sort Moments website.
+
+## Source & Releases
+
+- Repository: https://github.com/DarthAmk97/SortMoments
+- Releases: https://github.com/DarthAmk97/SortMoments/releases
+- Issue Tracker: https://github.com/DarthAmk97/SortMoments/issues

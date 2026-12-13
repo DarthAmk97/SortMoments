@@ -77,7 +77,7 @@ nav {
     text-decoration: none;
 }
 .logo { gap: 0.65rem; padding: 0 0.55rem; color: var(--paper); }
-.logo-image { width: 34px; height: 34px; border-radius: 9px; }
+.logo-image { width: 34px; height: 34px; display: block; border: 0; border-radius: 0; background: transparent; }
 .logo-text { font-size: 1.02rem; letter-spacing: -0.02em; }
 .nav-links { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 0.2rem; }
 .nav-links a { position: relative; gap: 0.45rem; padding: 0 0.8rem; }

@@ -180,13 +180,13 @@
             ['Processing', 'Pick a folder. The model works locally. Your Wi-Fi can relax.'],
             ['Rename', 'Rename people before the folders become part of your archive.'],
             ['Output', 'Get ordinary folders back. Revolutionary, if you have used enough photo apps.'],
-            ['Review', 'Check the groups, fix the names, move on with your life.'],
+            ['Review', 'Check the groups, merge suggested matches, fix the names, move on with your life.'],
         ],
         ur: [
             ['پراسیسنگ', 'فولڈر منتخب کریں۔ ماڈل مقامی طور پر چلتا ہے۔ آپ کا Wi-Fi آرام کر سکتا ہے۔'],
             ['نام بدلیں', 'لوگوں کے نام بدل دیں، اس سے پہلے کہ فولڈرز آپ کے آرکائیو کا حصہ بن جائیں۔'],
             ['آؤٹ پٹ', 'عام فولڈرز واپس ملتے ہیں۔ کافی انقلابی، اگر آپ نے کافی فوٹو ایپس برداشت کی ہیں۔'],
-            ['جائزہ', 'گروپس دیکھیں، نام درست کریں، پھر اپنی زندگی کی طرف واپس جائیں۔'],
+            ['جائزہ', 'گروپس دیکھیں، تجویز کردہ میچز ضم کریں، نام درست کریں، پھر اپنی زندگی کی طرف واپس جائیں۔'],
         ],
     };
 

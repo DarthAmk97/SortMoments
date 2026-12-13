@@ -1,21 +1,26 @@
 User-agent: *
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: PerplexityBot
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: Google-Extended
 Allow: /
 Disallow: /admin/
 Disallow: /__pycache__/
-
-User-agent: GPTBot
-Allow: /
-
-User-agent: ChatGPT-User
-Allow: /
-
-User-agent: PerplexityBot
-Allow: /
-
-User-agent: ClaudeBot
-Allow: /
-
-User-agent: anthropic-ai
-Allow: /
+Disallow: /_backups/
+Disallow: /data/
+Disallow: /website/
+Disallow: /api/counter
+Disallow: /api/analytics
+Disallow: /api/visitor
+Disallow: /alt.html
+Disallow: /*.py$
+Disallow: /*.sqlite3$
+Disallow: /*.secret$
+Disallow: /*.log$
+Disallow: /*.bat$
+Disallow: /*.spec$
 
 Sitemap: https://sortmoments.com/sitemap.xml

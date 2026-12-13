@@ -89,7 +89,7 @@ a { color: inherit; }
     font-weight: 700;
 }
 .brand { gap: 0.65rem; padding: 0 0.55rem; }
-.brand img { width: 34px; height: 34px; border-radius: 9px; }
+.brand img { width: 34px; height: 34px; display: block; border: 0; border-radius: 0; background: transparent; }
 .policy-links { display: flex; flex-wrap: wrap; gap: 0.2rem; justify-content: flex-end; }
 .policy-links a { padding: 0 0.8rem; color: rgba(245, 238, 223, 0.72); }
 .policy-links a:hover,

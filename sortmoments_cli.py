@@ -7,33 +7,24 @@ for repo/git-clone based batch runs.
 
 from __future__ import annotations
 
-import sys
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+import logging
+import os
 from pathlib import Path
+import shutil
+import sys
+from typing import Any, Iterator
 
 _SRC = Path(__file__).resolve().parent / "src"
 if _SRC.exists():
     sys.path.insert(0, str(_SRC))
 
-"""
-Command-line entry point for running Sort Moments without the PyQt GUI.
+from sortmoments.formats import EXCLUDED_DIRS, IMAGE_EXTENSIONS, iter_image_files
+from sortmoments.logging_config import configure_logging
 
-This module intentionally stays thin: it validates CLI/config input, prints a
-clear execution plan, then delegates the real photo processing to
-``processphotos.py`` so the GUI and CLI share the same pipeline.
-"""
-
-import argparse
-import json
-import os
-import shutil
-import sys
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Iterable
-
-
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
-EXCLUDED_DIRS = {"face_detection_output", "all_images_processed", "__pycache__", ".git"}
 SAFE_TEMP_FOLDER_NAMES = {"face_detection_output", ".sortmoments_face_detection_output"}
 
 
@@ -62,6 +53,8 @@ class CliOptions:
     yes: bool
     keep_temp: bool
     overwrite: bool
+    recursive: bool = True
+    min_group_faces: int = 3
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -133,54 +126,137 @@ def _build_parser(defaults: dict[str, Any]) -> argparse.ArgumentParser:
         "--config",
         help="JSON config file. CLI flags override config values.",
     )
-    parser.add_argument("--dry-run", action="store_true", default=bool(defaults.get("dry_run", False)),
-                        help="Validate inputs and print the plan without importing models or writing output.")
-    parser.add_argument("--confirm", action="store_true", default=bool(defaults.get("confirm", False)),
-                        help="Ask for an interactive confirmation before processing.")
-    parser.add_argument("-y", "--yes", action="store_true", default=bool(defaults.get("yes", False)),
-                        help="Skip confirmation prompts.")
-    parser.add_argument("--overwrite", action="store_true", default=bool(defaults.get("overwrite", False)),
-                        help="Delete the final output folder before processing.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=bool(defaults.get("dry_run", False)),
+        help="Validate inputs and print the plan without importing models or writing output.",
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        default=bool(defaults.get("confirm", False)),
+        help="Ask for an interactive confirmation before processing.",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        default=bool(defaults.get("yes", False)),
+        help="Skip confirmation prompts.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        default=bool(defaults.get("overwrite", False)),
+        help="Delete the final output folder before processing.",
+    )
+
+    rec_default = bool(defaults.get("recursive", True))
+    rec_group = parser.add_mutually_exclusive_group()
+    rec_group.add_argument(
+        "--recursive",
+        action="store_true",
+        dest="recursive",
+        default=rec_default,
+        help="Scan subfolders recursively for supported photos.",
+    )
+    rec_group.add_argument(
+        "--no-recursive",
+        action="store_false",
+        dest="recursive",
+        help="Only scan photos directly inside the input folder.",
+    )
 
     temp_group = parser.add_mutually_exclusive_group()
-    temp_group.add_argument("--keep-temp", action="store_true", default=bool(defaults.get("keep_temp", False)),
-                            help="Keep temporary face detection artifacts after processing.")
-    temp_group.add_argument("--cleanup-temp", action="store_false", dest="keep_temp",
-                            help="Remove the default temporary folder after processing.")
+    temp_group.add_argument(
+        "--keep-temp",
+        action="store_true",
+        default=bool(defaults.get("keep_temp", False)),
+        help="Keep temporary face detection artifacts after processing.",
+    )
+    temp_group.add_argument(
+        "--cleanup-temp",
+        action="store_false",
+        dest="keep_temp",
+        help="Remove the default temporary folder after processing.",
+    )
 
-    parser.add_argument("--batch-size", type=_positive_int, default=int(defaults.get("batch_size", 8)),
-                        help="Number of images to process per batch.")
-    parser.add_argument("--workers", type=_positive_int, default=int(defaults.get("workers", 4)),
-                        help="Parallel image loading workers.")
-    parser.add_argument("--min-face-size", type=_positive_int, default=int(defaults.get("min_face_size", 80)),
-                        help="Minimum detected face size in pixels.")
-    parser.add_argument("--min-confidence", type=_bounded_float, default=float(defaults.get("min_confidence", 0.8)),
-                        help="Minimum face detection confidence.")
-    parser.add_argument("--min-face-ratio", type=float, default=float(defaults.get("min_face_ratio", 0.01)),
-                        help="Minimum face size relative to image area.")
+    parser.add_argument(
+        "--batch-size",
+        type=_positive_int,
+        default=int(defaults.get("batch_size", 8)),
+        help="Number of images to process per batch.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=int(defaults.get("workers", 4)),
+        help="Parallel image loading workers.",
+    )
+    parser.add_argument(
+        "--min-face-size",
+        type=_positive_int,
+        default=int(defaults.get("min_face_size", 50)),
+        help="Minimum detected face size in pixels.",
+    )
+    parser.add_argument(
+        "--min-confidence",
+        type=_bounded_float,
+        default=float(defaults.get("min_confidence", 0.7)),
+        help="Minimum face detection confidence.",
+    )
+    parser.add_argument(
+        "--min-face-ratio",
+        type=float,
+        default=float(defaults.get("min_face_ratio", 0.005)),
+        help="Minimum face size relative to image area.",
+    )
     parser.add_argument(
         "--foreground-ratio-threshold",
         type=float,
-        default=float(defaults.get("foreground_ratio_threshold", 0.1)),
+        default=float(defaults.get("foreground_ratio_threshold", 0.05)),
         help="Minimum ratio compared with the largest face in an image.",
     )
-    parser.add_argument("--blur-threshold", type=_positive_int, default=int(defaults.get("blur_threshold", 60)),
-                        help="Laplacian variance threshold used to filter blurry face crops.")
+    parser.add_argument(
+        "--blur-threshold",
+        type=_positive_int,
+        default=int(defaults.get("blur_threshold", 50)),
+        help="Laplacian variance threshold used to filter blurry face crops.",
+    )
     parser.add_argument(
         "--similarity-threshold",
         type=_bounded_float,
         default=float(defaults.get("similarity_threshold", 0.5)),
         help="Face embedding similarity threshold used to group photos by person.",
     )
+    parser.add_argument(
+        "--min-group-faces",
+        type=_positive_int,
+        default=int(defaults.get("min_group_faces", 3)),
+        help="Minimum detected faces required to include a photo in all_group_photos.",
+    )
 
     gpu_default = bool(defaults.get("prefer_gpu", True))
     gpu_group = parser.add_mutually_exclusive_group()
-    gpu_group.add_argument("--gpu", action="store_true", dest="prefer_gpu", default=gpu_default,
-                           help="Prefer GPU execution providers when available.")
-    gpu_group.add_argument("--cpu", action="store_false", dest="prefer_gpu",
-                           help="Force CPU-only model execution.")
-    parser.add_argument("--model-name", default=str(defaults.get("model_name", "buffalo_l")),
-                        help="InsightFace model pack name.")
+    gpu_group.add_argument(
+        "--gpu",
+        action="store_true",
+        dest="prefer_gpu",
+        default=gpu_default,
+        help="Prefer GPU execution providers when available.",
+    )
+    gpu_group.add_argument(
+        "--cpu",
+        action="store_false",
+        dest="prefer_gpu",
+        help="Force CPU-only model execution.",
+    )
+    parser.add_argument(
+        "--model-name",
+        default=str(defaults.get("model_name", "buffalo_l")),
+        help="InsightFace model pack name.",
+    )
     parser.add_argument(
         "--det-size",
         nargs=2,
@@ -248,17 +324,13 @@ def parse_args(argv: list[str] | None = None) -> CliOptions:
         yes=args.yes,
         keep_temp=args.keep_temp,
         overwrite=args.overwrite,
+        recursive=args.recursive,
+        min_group_faces=args.min_group_faces,
     )
 
 
-def find_images(input_folder: Path) -> list[Path]:
-    images: list[Path] = []
-    for root, dirs, files in os.walk(input_folder):
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and not d.startswith(".")]
-        for filename in files:
-            if Path(filename).suffix.lower() in IMAGE_EXTENSIONS and "_representative_face" not in filename:
-                images.append(Path(root) / filename)
-    return images
+def find_images(input_folder: Path, *, recursive: bool = True) -> list[Path]:
+    return iter_image_files(input_folder, recursive=recursive)
 
 
 def validate_options(options: CliOptions) -> None:
@@ -279,11 +351,12 @@ def print_plan(options: CliOptions, image_count: int) -> None:
     print(f"Input folder:  {options.input_folder}")
     print(f"Output folder: {options.output_folder}")
     print(f"Temp folder:   {options.temp_folder}")
-    print(f"Found:         {image_count} {noun}")
+    print(f"Found:         {image_count} {noun} ({'recursive' if options.recursive else 'top-level only'})")
     print(f"Mode:          {'dry run' if options.dry_run else 'process photos'}")
     print(f"Model:         {options.model_name} @ {options.det_size[0]}x{options.det_size[1]}")
     print(f"Execution:     {'prefer GPU' if options.prefer_gpu else 'CPU only'}")
     print(f"Batch/workers: {options.batch_size}/{options.workers}")
+    print(f"Group photos:  {options.min_group_faces}+ faces")
     if options.output_folder.exists() and any(options.output_folder.iterdir()):
         action = "will be deleted first" if options.overwrite and not options.dry_run else "will be reused"
         print(f"Existing output: {action}")
@@ -329,6 +402,19 @@ def _cleanup_temp_if_requested(options: CliOptions) -> None:
     shutil.rmtree(options.temp_folder)
 
 
+@contextmanager
+def _cli_stdout_logging() -> Iterator[None]:
+    logger = configure_logging(enable_file=True, level=logging.INFO)
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setLevel(logging.INFO)
+    stream_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(stream_handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(stream_handler)
+
+
 def run_sortmoments(options: CliOptions) -> Path:
     from sortmoments.pipeline import clean_filenames, detect_and_embed_faces, reorganize_by_person
 
@@ -336,29 +422,33 @@ def run_sortmoments(options: CliOptions) -> Path:
     options.temp_folder.mkdir(parents=True, exist_ok=True)
     options.output_folder.mkdir(parents=True, exist_ok=True)
 
-    detect_and_embed_faces(
-        str(options.input_folder),
-        str(options.temp_folder),
-        min_face_size=options.min_face_size,
-        min_confidence=options.min_confidence,
-        min_face_ratio=options.min_face_ratio,
-        foreground_ratio_threshold=options.foreground_ratio_threshold,
-        blur_threshold=options.blur_threshold,
-        batch_size=options.batch_size,
-        max_workers=options.workers,
-        prefer_gpu=options.prefer_gpu,
-        model_name=options.model_name,
-        det_size=options.det_size,
-    )
+    with _cli_stdout_logging():
+        detect_and_embed_faces(
+            str(options.input_folder),
+            str(options.temp_folder),
+            min_face_size=options.min_face_size,
+            min_confidence=options.min_confidence,
+            min_face_ratio=options.min_face_ratio,
+            foreground_ratio_threshold=options.foreground_ratio_threshold,
+            blur_threshold=options.blur_threshold,
+            batch_size=options.batch_size,
+            max_workers=options.workers,
+            prefer_gpu=options.prefer_gpu,
+            model_name=options.model_name,
+            det_size=options.det_size,
+            recursive=options.recursive,
+        )
 
-    _persons, processed_folder = reorganize_by_person(
-        str(options.temp_folder),
-        input_folder=str(options.input_folder),
-        similarity_threshold=options.similarity_threshold,
-        final_output_folder=str(options.output_folder),
-    )
-    final_folder = Path(processed_folder) if processed_folder else options.output_folder
-    clean_filenames(str(final_folder))
+        _persons, processed_folder = reorganize_by_person(
+            str(options.temp_folder),
+            input_folder=str(options.input_folder),
+            similarity_threshold=options.similarity_threshold,
+            final_output_folder=str(options.output_folder),
+            min_group_faces=options.min_group_faces,
+        )
+        final_folder = Path(processed_folder) if processed_folder else options.output_folder
+        clean_filenames(str(final_folder))
+
     _cleanup_temp_if_requested(options)
     return final_folder
 
@@ -367,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         options = parse_args(argv)
         validate_options(options)
-        images = find_images(options.input_folder)
+        images = find_images(options.input_folder, recursive=options.recursive)
         print_plan(options, len(images))
 
         if options.dry_run:
@@ -375,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if not images:
-            raise CliError("No supported images found. Supported extensions: .jpg, .jpeg, .png, .bmp")
+            supported = ", ".join(sorted(IMAGE_EXTENSIONS))
+            raise CliError(f"No supported images found. Supported extensions: {supported}")
 
         confirm_if_requested(options)
         final_folder = run_sortmoments(options)

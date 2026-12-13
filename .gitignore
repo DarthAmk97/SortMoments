@@ -82,6 +82,7 @@ rebuild_assets_zoom_fix.py
 rebuild_crop.py
 rebuild_inside_crop.py
 rebuild_inside_crop2.py
+_local_test/
 
 =1.15.0
 DEPLOYMENT.md

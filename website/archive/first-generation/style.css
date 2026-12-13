@@ -176,9 +176,11 @@ nav {
 .logo-image {
     width: 36px;
     height: 36px;
-    border-radius: 8px;
+    display: block;
+    border: 0;
+    border-radius: 0;
     object-fit: contain;
-    box-shadow: 0 0 0 1px var(--border), 0 10px 30px rgba(0, 0, 0, 0.35);
+    box-shadow: none;
     background: transparent;
 }
 
@@ -311,12 +313,11 @@ nav {
 .hero-mark {
     width: 86px;
     height: 86px;
-    border-radius: 16px;
+    border-radius: 0;
     object-fit: contain;
-    /* Avoid "double boxing": let the mark breathe, use a single soft shadow */
     background: transparent;
     padding: 0;
-    box-shadow: 0 22px 80px rgba(0, 0, 0, 0.55);
+    box-shadow: none;
 }
 
 /* Features Sidebar */

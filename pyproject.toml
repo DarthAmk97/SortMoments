@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sortmoments"
-version = "0.1.0"
+version = "1.1.0"
 description = "Local-first Python API and CLI for organizing photos by people."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,8 @@ dependencies = [
   "opencv-python>=4.7.0",
   "numpy>=1.21.0",
   "Pillow>=9.0.0",
+  "pillow-heif>=0.16.0",
+  "pillow-jxl-plugin>=1.3.0",
   "insightface>=0.7.0",
   "onnxruntime-directml>=1.15.0; platform_system == 'Windows'",
   "onnxruntime>=1.15.0; platform_system != 'Windows'",
@@ -47,3 +49,8 @@ Documentation = "https://sortmoments.com/api/"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["sortmoments*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+norecursedirs = ["_local_test", "build", "dist", "venv", ".venv", ".git"]

@@ -25,7 +25,7 @@ VISITOR_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 VISITOR_BASELINE_OFFSET_KEY = 'visitor_baseline_offset'
 DOWNLOAD_DISPLAY_FLOOR_KEY = 'download_display_floor'
 DATA_DIR = Path(COUNTER_FILE).parent
-GITHUB_RELEASE_API = 'https://api.github.com/repos/DarthAmk97/SortMoments/releases/tags/v1.0.0-beta'
+GITHUB_RELEASES_API = 'https://api.github.com/repos/DarthAmk97/SortMoments/releases?per_page=100'
 TRACKED_ASSET_EXTENSIONS = ('.exe', '.zip', '.dmg')
 TRACKED_ASSET_PREFIX = 'SortMoments'
 CACHE_TTL_SECONDS = 15 * 60
@@ -120,35 +120,48 @@ class CounterHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _fetch_github_release_count():
-        """Fetch and sum tracked GitHub release asset download counts."""
+        """Fetch and sum tracked GitHub release asset download counts across releases."""
         request = Request(
-            GITHUB_RELEASE_API,
+            GITHUB_RELEASES_API,
             headers={
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': 'sortmoments-download-counter',
             },
         )
 
-        with urlopen(request, timeout=8) as response:
-            release = json.loads(response.read().decode('utf-8'))
+        with urlopen(request, timeout=10) as response:
+            releases = json.loads(response.read().decode('utf-8'))
+
+        if isinstance(releases, dict):
+            releases = [releases]
 
         assets = {}
+        tags = []
         total = 0
-        for asset in release.get('assets', []):
-            name = asset.get('name')
-            if CounterHandler._is_tracked_release_asset(name):
-                count = int(asset.get('download_count') or 0)
-                assets[name] = count
-                total += count
+        for release in releases:
+            if not isinstance(release, dict) or release.get('draft'):
+                continue
+            tag_name = str(release.get('tag_name') or 'unknown')
+            release_has_assets = False
+            for asset in release.get('assets', []):
+                name = asset.get('name')
+                if CounterHandler._is_tracked_release_asset(name):
+                    count = int(asset.get('download_count') or 0)
+                    assets[f"{tag_name}/{name}"] = count
+                    total += count
+                    release_has_assets = True
+            if release_has_assets and tag_name not in tags:
+                tags.append(tag_name)
 
         if not assets:
-            raise RuntimeError('No tracked release assets found in GitHub release response')
+            raise RuntimeError('No tracked release assets found in GitHub releases response')
 
         return {
             'count': total,
             'updated_at': int(time.time()),
             'source': 'github_releases',
-            'tag': release.get('tag_name', 'v1.0.0-beta'),
+            'tag': tags[0] if tags else 'v1.1.0',
+            'tags': tags,
             'assets': assets,
         }
 

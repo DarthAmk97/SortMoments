@@ -1,26 +1,79 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
+import os
+import sys
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [('processphotos.py', '.'), ('logo.png', '.'), ('logo.icns', '.')]
+_ROOT = Path(globals().get('SPECPATH', '.')).resolve()
+_SRC = _ROOT / 'src'
+for _p in (str(_SRC), str(_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+datas = []
 binaries = []
-hiddenimports = ['PIL', 'PIL.Image', 'PIL._tkinter_finder', 'prettytable', 'easydict']
-tmp_ret = collect_all('insightface')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('onnxruntime')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('cv2')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('scipy')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('sklearn')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('albumentations')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+hiddenimports = [
+    'PIL',
+    'PIL.Image',
+    'PIL.ImageOps',
+    'scipy',
+    'scipy.spatial',
+    'scipy.special',
+    'skimage',
+    'skimage.transform',
+    'onnx',
+    'tqdm',
+    'requests',
+]
 
+for _asset in ('processphotos.py', 'logo.png', 'logo.svg', 'logo.ico', 'logo.icns'):
+    _asset_path = _ROOT / _asset
+    if _asset_path.exists():
+        datas.append((str(_asset_path), '.'))
+
+for _pkg in ('insightface', 'onnxruntime', 'cv2', 'scipy', 'pillow_heif', 'pillow_jxl'):
+    try:
+        tmp_ret = collect_all(_pkg)
+        datas += tmp_ret[0]
+        binaries += tmp_ret[1]
+        hiddenimports += tmp_ret[2]
+    except Exception:
+        pass
+
+for _local_pkg in ('sortmoments', 'ui'):
+    try:
+        hiddenimports += collect_submodules(_local_pkg)
+    except Exception:
+        pass
+
+try:
+    import insightface as _insightface
+    _meanshape = (
+        Path(_insightface.__file__).resolve().parent
+        / 'data'
+        / 'objects'
+        / 'meanshape_68.pkl'
+    )
+    if _meanshape.exists():
+        datas.append((str(_meanshape), 'objects'))
+except Exception:
+    pass
+
+_buffalo_l = Path.home() / '.insightface' / 'models' / 'buffalo_l'
+if _buffalo_l.exists():
+    datas.append((str(_buffalo_l), 'insightface_models/models/buffalo_l'))
+
+_icon = None
+if sys.platform == 'darwin' and (_ROOT / 'logo.icns').exists():
+    _icon = str(_ROOT / 'logo.icns')
+elif (_ROOT / 'logo.ico').exists():
+    _icon = str(_ROOT / 'logo.ico')
+elif (_ROOT / 'logo.icns').exists():
+    _icon = str(_ROOT / 'logo.icns')
 
 a = Analysis(
     ['photo_organizer.py'],
-    pathex=[],
+    pathex=['src', '.'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -49,7 +102,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['logo.icns'],
+    icon=[_icon] if _icon else None,
 )
 coll = COLLECT(
     exe,
@@ -60,9 +113,10 @@ coll = COLLECT(
     upx_exclude=[],
     name='SortMoments',
 )
-app = BUNDLE(
-    coll,
-    name='SortMoments.app',
-    icon='logo.icns',
-    bundle_identifier=None,
-)
+if sys.platform == 'darwin':
+    app = BUNDLE(
+        coll,
+        name='SortMoments.app',
+        icon=_icon,
+        bundle_identifier=None,
+    )
