@@ -29,6 +29,10 @@
             windowsSub: 'Windows 10 and 11',
             downloadMacos: 'Download for macOS',
             macosSub: 'Apple Silicon beta',
+            betaBadge: 'v1.1 (beta)',
+            betaText: 'Faster GPU batching, crash-safe resume & AntelopeV2 switcher —',
+            betaDownload: 'Download Windows Beta',
+            betaNotes: 'Release notes',
             factsLabel: 'Product facts',
             factsDownloadsNote: 'crazy right?',
             factsVisitorsNote: 'First-party site analytics. no accounts.',
@@ -112,6 +116,10 @@
             windowsSub: 'Windows 10 اور 11',
             downloadMacos: 'macOS کے لیے ڈاؤن لوڈ کریں',
             macosSub: 'Apple Silicon بیٹا',
+            betaBadge: 'v1.1 (beta)',
+            betaText: 'تیز GPU بیچنگ، crash-safe resume اور AntelopeV2 سوئچر —',
+            betaDownload: 'Windows بیٹا ڈاؤن لوڈ کریں',
+            betaNotes: 'ریلیز نوٹس',
             factsLabel: 'پروڈکٹ فیکٹس',
             factsDownloadsNote: 'crazy right?',
             factsVisitorsNote: 'first-party site analytics۔ accounts کے بغیر۔',
@@ -208,6 +216,10 @@
         ['[data-download-sub="windows"]', 'windowsSub'],
         ['[data-download-label="macos"]', 'downloadMacos'],
         ['[data-download-sub="macos"]', 'macosSub'],
+        ['[data-beta-badge]', 'betaBadge'],
+        ['[data-beta-text]', 'betaText'],
+        ['[data-beta-download]', 'betaDownload'],
+        ['[data-beta-notes]', 'betaNotes'],
         ['.facts div:nth-child(1) .stat-word', 'downloads'],
         ['#downloadSourceText', 'factsDownloadsNote'],
         ['.facts div:nth-child(2) .stat-word', 'visitors'],
@@ -853,7 +865,7 @@
     }
 
     function initDownloadTracking() {
-        const links = document.querySelectorAll('.hero-actions a[href*="/releases/download/"]');
+        const links = document.querySelectorAll('.hero-actions a[href*="/releases/download/"], .hero-beta-note a[href*="/releases/download/"]');
         links.forEach((link) => {
             link.addEventListener('click', () => {
                 incrementDownloadStats();

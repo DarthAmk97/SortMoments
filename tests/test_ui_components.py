@@ -411,13 +411,16 @@ def test_settings_view_defaults_and_reset(qapp, tmp_path, monkeypatch):
         defaults = window.settings_view.get_settings()
         assert defaults == {
             "similarity_threshold": 0.50,
+            "merge_suggestion_threshold": 80,
             "recursive": True,
             "min_group_faces": 3,
             "prefer_gpu": True,
             "confirm_before_merge": True,
+            "model_name": "buffalo_l",
         }
 
         window.settings_view.similarity_slider.setValue(65)
+        window.settings_view.merge_threshold_slider.setValue(90)
         window.settings_view.recursive_checkbox.setChecked(False)
         window.settings_view.min_group_spin.setValue(5)
         window.settings_view.prefer_gpu_checkbox.setChecked(False)
@@ -427,12 +430,16 @@ def test_settings_view_defaults_and_reset(qapp, tmp_path, monkeypatch):
         modified = window.settings_view.get_settings()
         assert modified == {
             "similarity_threshold": 0.65,
+            "merge_suggestion_threshold": 90,
             "recursive": False,
             "min_group_faces": 5,
             "prefer_gpu": False,
             "confirm_before_merge": False,
+            "model_name": "buffalo_l",
         }
         assert window.sidebar.hw_text_label.text() == "CPU"
+        assert window.main_view.merge_threshold_slider.value() == 90
+        assert window.main_view.merge_threshold_pill.text() == "90%"
 
         window.settings_view.reset_to_defaults()
         qapp.processEvents()

@@ -82,12 +82,36 @@ def check_directml_preflight(fix_directml: bool = False) -> bool:
     return "DmlExecutionProvider" in probe.stdout
 
 
+REQUIRED_INSIGHTFACE_MODELS = ("det_10g.onnx", "w600k_r50.onnx")
+
+
 def get_insightface_models_path():
     """Get the path to InsightFace buffalo_l models if they exist."""
     models_path = Path.home() / ".insightface" / "models" / "buffalo_l"
     if models_path.exists():
         return str(models_path)
     return None
+
+
+def stage_required_insightface_models(models_path: str, stage_dir: str) -> str:
+    """Copy only required buffalo_l ONNX models into ``stage_dir`` (omits unused landmark/genderage)."""
+    src_root = Path(models_path)
+    dst_root = Path(stage_dir)
+    if dst_root.exists():
+        shutil.rmtree(dst_root, ignore_errors=True)
+    dst_root.mkdir(parents=True, exist_ok=True)
+
+    copied = []
+    for filename in REQUIRED_INSIGHTFACE_MODELS:
+        src_file = src_root / filename
+        if src_file.is_file():
+            shutil.copy2(src_file, dst_root / filename)
+            copied.append(filename)
+
+    if len(copied) == len(REQUIRED_INSIGHTFACE_MODELS):
+        print(f"Staged required ONNX models into {dst_root}: {', '.join(copied)}")
+        return str(dst_root)
+    return models_path
 
 
 def get_meanshape_path():
@@ -131,6 +155,11 @@ def _build_hidden_import_args():
         "skimage",
         "skimage.transform",
         "onnx",
+        "sqlite3",
+        "sortmoments.fast_inference",
+        "sortmoments.checkpoint",
+        "sortmoments.clustering",
+        "sortmoments.model_packs",
         "tqdm",
         "requests",
     ]
@@ -241,7 +270,11 @@ def build_exe(*, folder: bool = False, console: bool = False, no_models: bool = 
         print("Skipping bundled InsightFace models (--no-models specified).")
     elif models_path:
         print(f"Found InsightFace models at: {models_path}")
-        print("Including models in executable (recommended for offline use)")
+        print("Staging required models (det_10g.onnx, w600k_r50.onnx) for offline bundle")
+        models_path = stage_required_insightface_models(
+            models_path,
+            os.path.join(script_dir, "build", "staged_buffalo_l"),
+        )
     else:
         print("=" * 60)
         print("WARNING: InsightFace models not found!")

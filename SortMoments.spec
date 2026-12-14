@@ -22,6 +22,11 @@ hiddenimports = [
     'skimage',
     'skimage.transform',
     'onnx',
+    'sqlite3',
+    'sortmoments.fast_inference',
+    'sortmoments.checkpoint',
+    'sortmoments.clustering',
+    'sortmoments.model_packs',
     'tqdm',
     'requests',
 ]
@@ -61,7 +66,10 @@ except Exception:
 
 _buffalo_l = Path.home() / '.insightface' / 'models' / 'buffalo_l'
 if _buffalo_l.exists():
-    datas.append((str(_buffalo_l), 'insightface_models/models/buffalo_l'))
+    for _req_onnx in ('det_10g.onnx', 'w600k_r50.onnx'):
+        _onnx_path = _buffalo_l / _req_onnx
+        if _onnx_path.is_file():
+            datas.append((str(_onnx_path), 'insightface_models/models/buffalo_l'))
 
 _icon = None
 if sys.platform == 'darwin' and (_ROOT / 'logo.icns').exists():

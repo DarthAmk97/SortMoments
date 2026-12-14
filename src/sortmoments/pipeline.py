@@ -10,7 +10,7 @@ Optimized Photo Processing Pipeline
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from glob import glob
 import hashlib
@@ -21,14 +21,25 @@ from pathlib import Path
 import pickle
 import platform
 import shutil
+import sqlite3
 import sys
 import threading
-from typing import Optional
+import time
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
 
 from . import formats
+from .checkpoint import DetectionCheckpoint, compute_settings_hash, get_checkpoint_path
+from .clustering import cluster_face_embeddings
+from .fast_inference import (
+    BatchedFaceAnalyzer,
+    FastFace,
+    norm_crop_fast,
+    prepare_det_blob,
+    resolve_model_pack_dir,
+)
 
 logger = logging.getLogger("sortmoments.pipeline")
 
@@ -109,14 +120,14 @@ def get_execution_providers(prefer_gpu: bool = True):
         return ["CPUExecutionProvider"]
 
     if system == "Windows":
-        # Best first: DirectML, then CUDA, then CPU
-        add_if_available("DmlExecutionProvider")
+        # Best first: CUDA (NVIDIA), then DirectML (any GPU), then CPU
         add_if_available("CUDAExecutionProvider")
+        add_if_available("DmlExecutionProvider")
 
-        if "DmlExecutionProvider" in providers:
-            logger.info("Using DirectML (Windows GPU acceleration).")
-        elif "CUDAExecutionProvider" in providers:
+        if "CUDAExecutionProvider" in providers:
             logger.info("Using CUDA (NVIDIA GPU acceleration).")
+        elif "DmlExecutionProvider" in providers:
+            logger.info("Using DirectML (Windows GPU acceleration).")
         else:
             logger.info("No GPU provider detected on Windows; using CPU.")
 
@@ -153,30 +164,31 @@ def get_execution_providers(prefer_gpu: bool = True):
 
 def _create_face_analysis(FaceAnalysis, model_name: str, providers: list[str]):
     """Construct InsightFace ``FaceAnalysis`` using bundled model root if present."""
+    allowed_modules = ["detection", "recognition"]
     resolved = resolve_insightface_root(model_name)
     if resolved is None:
-        return FaceAnalysis(name=model_name, providers=providers)
+        return FaceAnalysis(name=model_name, providers=providers, allowed_modules=allowed_modules)
 
     resolved_path = Path(resolved)
     if (resolved_path / "models" / model_name).is_dir():
         logger.info("Using bundled InsightFace root: %s", resolved)
-        return FaceAnalysis(name=model_name, root=resolved, providers=providers)
+        return FaceAnalysis(name=model_name, root=resolved, providers=providers, allowed_modules=allowed_modules)
 
     if resolved_path.is_dir() and any(resolved_path.glob("*.onnx")):
         logger.info("Using legacy bundled InsightFace model dir: %s", resolved)
-        return FaceAnalysis(name=str(resolved_path), providers=providers)
+        return FaceAnalysis(name=str(resolved_path), providers=providers, allowed_modules=allowed_modules)
 
     legacy_candidate = resolved_path / model_name
     if legacy_candidate.is_dir() and any(legacy_candidate.glob("*.onnx")):
         logger.info("Using legacy bundled InsightFace model dir: %s", legacy_candidate)
-        return FaceAnalysis(name=str(legacy_candidate), providers=providers)
+        return FaceAnalysis(name=str(legacy_candidate), providers=providers, allowed_modules=allowed_modules)
 
-    return FaceAnalysis(name=model_name, root=resolved, providers=providers)
+    return FaceAnalysis(name=model_name, root=resolved, providers=providers, allowed_modules=allowed_modules)
 
 
 def initialize_face_analyzer(det_size=(640, 640), prefer_gpu=True, model_name="buffalo_l"):
     """
-    Initialize InsightFace FaceAnalysis with automatic GPU/CPU selection.
+    Initialize InsightFace FaceAnalysis (or BatchedFaceAnalyzer) with automatic GPU/CPU selection.
 
     Args:
         det_size: Detection input size (width, height). Smaller = faster but less accurate.
@@ -184,7 +196,7 @@ def initialize_face_analyzer(det_size=(640, 640), prefer_gpu=True, model_name="b
         model_name: InsightFace model pack name.
 
     Returns:
-        FaceAnalysis app instance
+        BatchedFaceAnalyzer or FaceAnalysis app instance
     """
     try:
         from insightface.app import FaceAnalysis
@@ -223,6 +235,30 @@ def initialize_face_analyzer(det_size=(640, 640), prefer_gpu=True, model_name="b
 
     providers = get_execution_providers(prefer_gpu=prefer_gpu)
     use_cpu_only = providers == ["CPUExecutionProvider"]
+
+    # Prefer BatchedFaceAnalyzer when using real InsightFace models (not mocked test classes)
+    is_real_insightface = getattr(FaceAnalysis, "__module__", "").startswith("insightface.")
+    if is_real_insightface:
+        bundled_root = resolve_insightface_root(model_name)
+        model_dir = resolve_model_pack_dir(model_name, insightface_root=bundled_root)
+        if model_dir is not None:
+            try:
+                analyzer = BatchedFaceAnalyzer(
+                    model_dir,
+                    providers=providers,
+                    model_name=model_name,
+                    det_size=det_size,
+                )
+                logger.info(
+                    "BatchedFaceAnalyzer initialized (%s, det_size=%s, det_bs=%d, rec_bs=%d)",
+                    "GPU" if analyzer.is_gpu else "CPU",
+                    det_size,
+                    analyzer.det_batch_size,
+                    analyzer.rec_batch_size,
+                )
+                return analyzer
+            except Exception as exc:
+                logger.warning("BatchedFaceAnalyzer init failed (%s); falling back to FaceAnalysis", exc)
 
     try:
         app = _create_face_analysis(FaceAnalysis, model_name, providers)
@@ -306,20 +342,24 @@ def calculate_blur_value(face_img):
 
 
 def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
-                 min_face_ratio=0.01, foreground_ratio_threshold=0.1, blur_threshold=60):
+                 min_face_ratio=0.01, foreground_ratio_threshold=0.1, blur_threshold=60,
+                 *, image_scale: float = 1.0, blur_mode: str = "raw_proc"):
     """
     Filter detected faces based on multiple criteria.
     Includes election system for when no faces pass strict criteria.
 
     Args:
         faces: List of InsightFace face objects
-        image: Original image (BGR)
-        img_area: Total image area in pixels
-        min_face_size: Minimum face dimension in pixels
+        image: Image (BGR) used for blur check (either original or scaled by ``image_scale``)
+        img_area: Total original image area in pixels
+        min_face_size: Minimum face dimension in original pixels
         min_confidence: Minimum detection confidence (0-1)
         min_face_ratio: Minimum face area relative to image
         foreground_ratio_threshold: Minimum ratio compared to largest face
         blur_threshold: Minimum Laplacian variance for sharpness
+        image_scale: Scale ratio of ``image`` relative to original image dimensions
+        blur_mode: ``"raw_proc"`` (compare Laplacian on ``image`` directly) or
+            ``"scaled_area"`` (scale threshold/variance for downsampled images)
 
     Returns:
         list: Filtered face objects with additional metadata
@@ -327,25 +367,43 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
     if not faces:
         return []
 
+    img_h, img_w = image.shape[:2]
+    sc = float(image_scale) if image_scale else 1.0
+    eff_blur_thresh = float(blur_threshold)
+    if blur_mode == "scaled_2x" and sc < 0.75:
+        eff_blur_thresh = float(blur_threshold) * 2.0
+
     # Gather face information
     face_info = []
     for face in faces:
         bbox = face.bbox.astype(int)
         x1, y1, x2, y2 = bbox
         w, h = x2 - x1, y2 - y1
+        if w < 10 or h < 10:
+            continue
         face_area = w * h
         face_ratio = face_area / img_area
         score = face.det_score
 
-        # Extract face region for blur check
-        face_img = image[max(0, y1):min(image.shape[0], y2),
-                        max(0, x1):min(image.shape[1], x2)]
+        # Extract face region for blur check (in `image` coordinate space)
+        if sc != 1.0:
+            sx1 = max(0, int(round(x1 * sc)))
+            sy1 = max(0, int(round(y1 * sc)))
+            sx2 = min(img_w, int(round(x2 * sc)))
+            sy2 = min(img_h, int(round(y2 * sc)))
+        else:
+            sx1 = max(0, x1)
+            sy1 = max(0, y1)
+            sx2 = min(img_w, x2)
+            sy2 = min(img_h, y2)
 
-        if face_img.size == 0 or face_img.shape[0] < 10 or face_img.shape[1] < 10:
+        face_img = image[sy1:sy2, sx1:sx2]
+        min_crop_px = 10 if sc == 1.0 else max(4, int(round(10 * sc)))
+        if face_img.size == 0 or face_img.shape[0] < min_crop_px or face_img.shape[1] < min_crop_px:
             continue
 
         blur_value = calculate_blur_value(face_img)
-        is_blurry = blur_value < blur_threshold
+        is_blurry = blur_value < eff_blur_thresh
 
         # Composite score for election system
         composite_score = (
@@ -451,8 +509,8 @@ def detect_and_embed_faces(
     min_face_ratio=0.005,
     foreground_ratio_threshold=0.05,
     blur_threshold=50,
-    batch_size=8,
-    max_workers=4,
+    batch_size=16,
+    max_workers=None,
     progress_callback=None,
     face_model=None,
     embedding_model=None,
@@ -461,6 +519,12 @@ def detect_and_embed_faces(
     det_size=(640, 640),
     recursive: bool = True,
     stop_event: threading.Event | None = None,
+    bgr_mode: str = "true_bgr",
+    blur_mode: str = "raw_proc",
+    save_crops: bool = True,
+    resume: bool = True,
+    checkpoint_interval: int = 100,
+    progress_info_callback: Optional[Callable[[dict[str, Any]], None]] = None,
 ):
     """
     Unified face detection and embedding using InsightFace.
@@ -475,7 +539,7 @@ def detect_and_embed_faces(
         foreground_ratio_threshold: Minimum ratio compared to largest face
         blur_threshold: Laplacian variance threshold for blur detection
         batch_size: Number of images to process in each batch
-        max_workers: Number of parallel workers for image loading
+        max_workers: Number of parallel workers for image loading (None = auto)
         progress_callback: Optional callback(current, total, message)
         face_model: Optional custom detector with .get(image_rgb) or callable(image_rgb)
         embedding_model: Optional custom embedder with .embed(image_rgb, face) or callable
@@ -484,9 +548,17 @@ def detect_and_embed_faces(
         det_size: Detection input size (width, height)
         recursive: Whether to scan subdirectories recursively
         stop_event: Optional cooperative cancellation event
+        bgr_mode: ``"true_bgr"`` (default, native InsightFace channel order) or ``"legacy_rgb"``
+        blur_mode: Blur calibration mode forwarded to ``filter_faces``
+        save_crops: When True (default), writes per-face ``.jpg`` crops and ``.pkl``
+            embeddings; when False, stores embeddings in ``checkpoint.sqlite`` only
+            and defers representative-face cropping to ``reorganize_by_person``.
+        resume: Enable crash-safe checkpointing and resume on ``checkpoint.sqlite``
+        checkpoint_interval: Number of images buffered per SQLite transaction
+        progress_info_callback: Optional rich telemetry callback receiving a status dict
 
     Returns:
-        dict: Face embeddings dictionary {face_path: {'embedding': emb, 'source_path': original_path}}
+        dict: Face embeddings dictionary {face_key: {'embedding': emb, 'source_path': original_path}}
     """
     os.makedirs(output_folder, exist_ok=True)
     formats.register_optional_image_plugins()
@@ -517,139 +589,449 @@ def detect_and_embed_faces(
     if total_images == 0:
         return {}
 
-    embeddings_dict = {}
-    processed_count = 0
+    embeddings_dict: dict[str, dict[str, Any]] = {}
     cancelled = False
+    use_batched = isinstance(face_model, BatchedFaceAnalyzer) and embedding_model is None
+    eff_batch_size = max(batch_size, face_model.det_batch_size) if use_batched else batch_size
+    eff_workers = (
+        int(max_workers)
+        if max_workers is not None
+        else (min(16, max(8, (os.cpu_count() or 6) + 4)) if use_batched else 4)
+    )
+    swap_rb_for_analyzer = bgr_mode == "true_bgr"
 
-    # Process in batches
-    for batch_start in range(0, total_images, batch_size):
-        if stop_event is not None and stop_event.is_set():
-            logger.info("Face detection cancelled at batch %d/%d", processed_count, total_images)
-            cancelled = True
-            break
+    settings_hash = compute_settings_hash(
+        model_name=model_name,
+        det_size=tuple(det_size),
+        recursive=recursive,
+        min_face_size=min_face_size,
+        min_confidence=min_confidence,
+        min_face_ratio=min_face_ratio,
+        foreground_ratio_threshold=foreground_ratio_threshold,
+        blur_threshold=blur_threshold,
+    )
 
-        batch_end = min(batch_start + batch_size, total_images)
-        batch_paths = image_files[batch_start:batch_end]
+    ckpt: Optional[DetectionCheckpoint] = None
+    pending_files = image_files
+    file_stats_cache: dict[str, tuple[int, int]] = {}
+    resumed_count = 0
+    faces_found = 0
+    processed_count = 0
+    run_start_mono = time.monotonic()
 
-        # Load images in parallel
-        loaded_images = load_images_parallel(batch_paths, max_workers=max_workers)
-
-        # Process each image in deterministic batch_paths order
-        for img_path in batch_paths:
-            if stop_event is not None and stop_event.is_set():
-                logger.info("Face detection cancelled at image %d/%d", processed_count, total_images)
-                cancelled = True
-                break
-
-            img_file = os.path.basename(img_path)
-            loaded = loaded_images.get(img_path)
-            if loaded is None:
-                processed_count += 1
-                logger.warning("Skipping unreadable image: %s", img_path)
-                if progress_callback:
-                    progress_callback(processed_count, total_images, f"Skipped {img_file}")
-                continue
-
-            processed_img, original_img, scale = loaded
-
-            # Unique subfolder in output per processed image to handle duplicate filenames across subfolders
-            rel_path_hash = hashlib.md5(img_path.encode("utf-8")).hexdigest()[:8]
-            image_name = f"{Path(img_file).stem}_{rel_path_hash}"
-            image_output_folder = os.path.join(output_folder, image_name)
-            os.makedirs(image_output_folder, exist_ok=True)
-
-            # Get image dimensions
-            h, w = original_img.shape[:2]
-            img_area = h * w
-
-            # Detect faces and get embeddings (single pass!)
-            img_rgb = cv2.cvtColor(processed_img, cv2.COLOR_BGR2RGB)
-            faces = list(_detect_faces_with_model(face_model, img_rgb) or [])
-
-            if embedding_model is not None:
-                for face in faces:
-                    embedding = _embed_face_with_model(embedding_model, img_rgb, face)
-                    if embedding is not None:
-                        face.embedding = np.asarray(embedding)
-
-            if not faces:
-                try:
-                    os.rmdir(image_output_folder)
-                except OSError:
-                    pass
-                logger.debug("No faces detected in %s", img_file)
-                processed_count += 1
-                if progress_callback:
-                    progress_callback(processed_count, total_images, f"Processed {img_file}")
-                continue
-
-            # Scale bounding boxes back to original size if downsampled
-            if scale != 1.0:
-                for face in faces:
-                    face.bbox = face.bbox / scale
-
-            # Filter faces
-            filtered_faces = filter_faces(
-                faces, original_img, img_area,
-                min_face_size=min_face_size,
-                min_confidence=min_confidence,
-                min_face_ratio=min_face_ratio,
-                foreground_ratio_threshold=foreground_ratio_threshold,
-                blur_threshold=blur_threshold
+    def _emit_progress(cur: int, msg: str) -> None:
+        if progress_callback:
+            progress_callback(cur, total_images, msg)
+        if progress_info_callback:
+            elapsed = max(1e-6, time.monotonic() - run_start_mono)
+            newly_done = max(0, cur - resumed_count)
+            rate = newly_done / elapsed if newly_done > 0 and elapsed > 0.2 else 0.0
+            remaining = max(0, total_images - cur)
+            eta_seconds = (remaining / rate) if rate > 0.0 else None
+            progress_info_callback(
+                {
+                    "step": 1,
+                    "substage": "detect",
+                    "current": int(cur),
+                    "total": int(total_images),
+                    "unit": "photos",
+                    "faces_found": int(faces_found),
+                    "resumed_count": int(resumed_count),
+                    "rate": float(rate),
+                    "eta_seconds": eta_seconds,
+                    "message": str(msg),
+                }
             )
 
-            if not filtered_faces:
-                try:
-                    os.rmdir(image_output_folder)
-                except OSError:
-                    pass
-                logger.debug("No qualifying faces kept in %s", img_file)
-                processed_count += 1
-                if progress_callback:
-                    progress_callback(processed_count, total_images, f"Processed {img_file}")
-                continue
+    def _stat_file(path_str: str) -> tuple[int, int]:
+        cached = file_stats_cache.get(path_str)
+        if cached is not None:
+            return cached
+        try:
+            st = os.stat(path_str)
+            val = (int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            val = (0, 0)
+        file_stats_cache[path_str] = val
+        return val
 
-            logger.info("Kept %d faces out of %d detected in %s", len(filtered_faces), len(faces), img_file)
+    ckpt = DetectionCheckpoint(
+        output_folder,
+        settings_hash=settings_hash,
+        total_images=total_images,
+        input_folder=str(input_folder),
+        resume=resume,
+    )
+    try:
+        if resume and ckpt.resumed:
+            processed_map = ckpt.load_processed_map()
+            still_todo = []
+            resumed_sources = []
+            for img_path in image_files:
+                prev_stat = processed_map.get(img_path)
+                if prev_stat is not None and prev_stat == _stat_file(img_path):
+                    resumed_sources.append(img_path)
+                else:
+                    still_todo.append(img_path)
+            pending_files = still_todo
+            resumed_count = len(resumed_sources)
+            processed_count = resumed_count
+            if resumed_count > 0:
+                existing_records, existing_mat = ckpt.load_all_faces(
+                    valid_source_paths=resumed_sources
+                )
+                faces_found = len(existing_records)
+                for r_idx, rec in enumerate(existing_records):
+                    if save_crops and rec["crop_path"] and os.path.isfile(rec["crop_path"]):
+                        embeddings_dict[rec["crop_path"]] = {
+                            "embedding": existing_mat[r_idx],
+                            "source_path": rec["source_path"],
+                        }
+                    elif not save_crops:
+                        key = f"{rec['source_path']}#face_{rec['face_index']}"
+                        embeddings_dict[key] = {"source_path": rec["source_path"]}
+                logger.info(
+                    "Resumed checkpoint: %d/%d photos already scanned (%d faces)",
+                    resumed_count,
+                    total_images,
+                    faces_found,
+                )
+                _emit_progress(
+                    processed_count,
+                    f"Resumed {resumed_count:,} / {total_images:,} scanned photos",
+                )
 
-            # Save face crops and store embeddings
+        pending_file_rows: list[tuple[str, int, int, int, str]] = []
+        pending_face_rows: list[
+            tuple[str, int, float, float, float, float, float, float, float, bytes, str]
+        ] = []
+        last_flush_mono = time.monotonic()
+
+        def _maybe_flush_checkpoint(force: bool = False) -> None:
+            nonlocal last_flush_mono
+            if ckpt is None or not pending_file_rows:
+                return
+            now = time.monotonic()
+            if force or len(pending_file_rows) >= checkpoint_interval or (now - last_flush_mono) >= 3.0:
+                ckpt.record_batch(pending_file_rows, pending_face_rows)
+                pending_file_rows.clear()
+                pending_face_rows.clear()
+                last_flush_mono = now
+
+        def _record_image_result(
+            img_path: str,
+            img_file: str,
+            original_img: Optional[np.ndarray],
+            filtered_faces: list[dict[str, Any]],
+            status: str,
+        ) -> None:
+            nonlocal faces_found
+            fsize, mtime_ns = _stat_file(img_path)
+            if status != "ok" or not filtered_faces or original_img is None:
+                pending_file_rows.append((img_path, fsize, mtime_ns, 0, status))
+                return
+
+            image_output_folder = ""
+            if save_crops:
+                rel_path_hash = hashlib.md5(img_path.encode("utf-8")).hexdigest()[:8]
+                image_name = f"{Path(img_file).stem}_{rel_path_hash}"
+                image_output_folder = os.path.join(output_folder, image_name)
+                os.makedirs(image_output_folder, exist_ok=True)
+
+            orig_h, orig_w = original_img.shape[:2]
             face_stem = Path(img_file).stem
+            kept_for_image = 0
+
             for i, face_info in enumerate(filtered_faces):
-                bbox = face_info["bbox"].astype(int)
-                x1, y1, x2, y2 = bbox
-                fw, fh = x2 - x1, y2 - y1
+                emb = face_info["embedding"]
+                emb_arr = np.asarray(emb, dtype=np.float32) if emb is not None else np.empty(0, dtype=np.float32)
+                bbox = face_info["bbox"]
+                x1, y1, x2, y2 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+                face_area = float(face_info.get("area", max(0.0, (x2 - x1) * (y2 - y1))))
+                blur_val = float(face_info.get("blur_value", 0.0))
+                det_score = float(face_info.get("score", 0.0))
+                crop_path = ""
 
-                # Add margin for face crop
-                margin_h = int(0.4 * fh)
-                margin_w = int(0.3 * fw)
-
-                crop_y1 = max(0, y1 - margin_h)
-                crop_y2 = min(original_img.shape[0], y2 + margin_h)
-                crop_x1 = max(0, x1 - margin_w)
-                crop_x2 = min(original_img.shape[1], x2 + margin_w)
-
-                face_img = original_img[crop_y1:crop_y2, crop_x1:crop_x2]
-
-                # Always save crops as .jpg via Unicode-safe save_image_bgr (handles HEIC/JXL/Unicode)
-                face_filename = f"face_{i + 1}_{face_stem}.jpg"
-                face_output_path = os.path.join(image_output_folder, face_filename)
-                if formats.save_image_bgr(face_output_path, face_img):
+                if save_crops:
+                    bx1, by1, bx2, by2 = int(x1), int(y1), int(x2), int(y2)
+                    fw, fh = bx2 - bx1, by2 - by1
+                    margin_h = int(0.4 * fh)
+                    margin_w = int(0.3 * fw)
+                    crop_y1 = max(0, by1 - margin_h)
+                    crop_y2 = min(orig_h, by2 + margin_h)
+                    crop_x1 = max(0, bx1 - margin_w)
+                    crop_x2 = min(orig_w, bx2 + margin_w)
+                    face_img = original_img[crop_y1:crop_y2, crop_x1:crop_x2]
+                    face_filename = f"face_{i + 1}_{face_stem}.jpg"
+                    face_output_path = os.path.join(image_output_folder, face_filename)
+                    if not formats.save_image_bgr(face_output_path, face_img):
+                        continue
+                    crop_path = face_output_path
                     embeddings_dict[face_output_path] = {
-                        "embedding": face_info["embedding"],
+                        "embedding": emb,
                         "source_path": img_path,
                     }
+                else:
+                    face_key = f"{img_path}#face_{i}"
+                    embeddings_dict[face_key] = {"source_path": img_path}
 
-            processed_count += 1
+                pending_face_rows.append(
+                    (
+                        img_path,
+                        i,
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        face_area,
+                        blur_val,
+                        det_score,
+                        emb_arr.tobytes(),
+                        crop_path,
+                    )
+                )
+                kept_for_image += 1
+                faces_found += 1
 
-            if progress_callback:
-                progress_callback(processed_count, total_images, f"Processed {img_file}")
+            pending_file_rows.append((img_path, fsize, mtime_ns, kept_for_image, "ok"))
 
-        if cancelled:
-            break
+        total_pending = len(pending_files)
 
-    # Save embeddings
-    embeddings_file = os.path.join(output_folder, "face_embeddings_insightface.pkl")
-    with open(embeddings_file, "wb") as f:
-        pickle.dump(embeddings_dict, f)
+        if total_pending > 0 and use_batched:
+            det_size_model = face_model.det_size
+
+            def _decode_and_prep(img_path: str):
+                processed_img, original_img, scale = formats.load_image_bgr(img_path, max_size=1920)
+                if processed_img is None or original_img is None:
+                    return img_path, None, None, 1.0, None, 1.0
+                blob, det_scale = prepare_det_blob(
+                    processed_img,
+                    det_size=det_size_model,
+                    swap_rb=swap_rb_for_analyzer,
+                )
+                return img_path, processed_img, original_img, scale, blob, det_scale
+
+            max_in_flight = max(eff_batch_size, 20)
+            next_submit = 0
+            inflight: deque = deque()
+
+            executor = ThreadPoolExecutor(max_workers=eff_workers)
+            try:
+                while next_submit < total_pending and len(inflight) < max_in_flight:
+                    inflight.append(executor.submit(_decode_and_prep, pending_files[next_submit]))
+                    next_submit += 1
+
+                while inflight:
+                    if stop_event is not None and stop_event.is_set():
+                        logger.info("Face detection cancelled at image %d/%d", processed_count, total_images)
+                        cancelled = True
+                        break
+
+                    batch_decoded = []
+                    blobs = []
+                    det_scales = []
+                    for _ in range(min(eff_batch_size, len(inflight))):
+                        fut = inflight.popleft()
+                        if next_submit < total_pending and (stop_event is None or not stop_event.is_set()):
+                            inflight.append(executor.submit(_decode_and_prep, pending_files[next_submit]))
+                            next_submit += 1
+
+                        try:
+                            item = fut.result()
+                        except Exception as exc:
+                            logger.warning("Decode worker error: %s", exc)
+                            item = ("", None, None, 1.0, None, 1.0)
+
+                        batch_decoded.append(item)
+                        if item[1] is not None:
+                            blobs.append(item[4])
+                            det_scales.append(item[5])
+
+                    det_results_iter = iter(
+                        face_model.detect_blobs_batch(np.stack(blobs, axis=0), det_scales)
+                        if blobs
+                        else []
+                    )
+
+                    pending_images = []
+                    all_kept_crops = []
+                    for img_path, processed_img, original_img, scale, _blob, _dscale in batch_decoded:
+                        if stop_event is not None and stop_event.is_set():
+                            cancelled = True
+                            break
+
+                        img_file = os.path.basename(img_path)
+                        if processed_img is None or original_img is None:
+                            _record_image_result(img_path, img_file, None, [], "unreadable")
+                            processed_count += 1
+                            logger.warning("Skipping unreadable image: %s", img_path)
+                            _emit_progress(processed_count, f"Skipped {img_file}")
+                            continue
+
+                        dets, kpss = next(det_results_iter)
+                        if dets.shape[0] == 0:
+                            _record_image_result(img_path, img_file, original_img, [], "ok")
+                            processed_count += 1
+                            _emit_progress(processed_count, f"Processed {img_file}")
+                            continue
+
+                        faces = []
+                        for idx in range(dets.shape[0]):
+                            bbox = dets[idx, :4] / scale if scale != 1.0 else dets[idx, :4]
+                            kps = kpss[idx] if kpss is not None else None
+                            faces.append(FastFace(bbox=bbox, det_score=float(dets[idx, 4]), kps=kps))
+
+                        h, w = original_img.shape[:2]
+                        img_area = h * w
+                        filtered_faces = filter_faces(
+                            faces,
+                            original_img,
+                            img_area,
+                            min_face_size=min_face_size,
+                            min_confidence=min_confidence,
+                            min_face_ratio=min_face_ratio,
+                            foreground_ratio_threshold=foreground_ratio_threshold,
+                            blur_threshold=blur_threshold,
+                        )
+
+                        if not filtered_faces:
+                            _record_image_result(img_path, img_file, original_img, [], "ok")
+                            processed_count += 1
+                            _emit_progress(processed_count, f"Processed {img_file}")
+                            continue
+
+                        crop_start = len(all_kept_crops)
+                        for face_info in filtered_faces:
+                            kps = face_info["face"].kps
+                            if kps is not None:
+                                all_kept_crops.append(
+                                    norm_crop_fast(
+                                        processed_img,
+                                        kps,
+                                        image_size=face_model.rec_input_size[0],
+                                    )
+                                )
+                            else:
+                                all_kept_crops.append(None)
+                        pending_images.append(
+                            (img_path, img_file, original_img, filtered_faces, crop_start)
+                        )
+
+                    if cancelled:
+                        break
+
+                    valid_crops = [c for c in all_kept_crops if c is not None]
+                    if valid_crops:
+                        rec_embs = face_model.recognize_crops_batch(valid_crops, swap_rb=swap_rb_for_analyzer)
+                        rec_iter = iter(rec_embs)
+                        all_embs = [next(rec_iter) if c is not None else None for c in all_kept_crops]
+                    else:
+                        all_embs = [None] * len(all_kept_crops)
+
+                    for img_path, img_file, original_img, filtered_faces, crop_start in pending_images:
+                        if stop_event is not None and stop_event.is_set():
+                            cancelled = True
+                            break
+
+                        for i, face_info in enumerate(filtered_faces):
+                            face_info["embedding"] = all_embs[crop_start + i]
+
+                        _record_image_result(img_path, img_file, original_img, filtered_faces, "ok")
+                        processed_count += 1
+                        _emit_progress(processed_count, f"Processed {img_file}")
+
+                    _maybe_flush_checkpoint()
+                    if cancelled:
+                        break
+            finally:
+                executor.shutdown(wait=not cancelled, cancel_futures=cancelled)
+        elif total_pending > 0:
+            # Custom model / fallback path
+            for batch_start in range(0, total_pending, eff_batch_size):
+                if stop_event is not None and stop_event.is_set():
+                    logger.info("Face detection cancelled at batch %d/%d", processed_count, total_images)
+                    cancelled = True
+                    break
+
+                batch_end = min(batch_start + eff_batch_size, total_pending)
+                batch_paths = pending_files[batch_start:batch_end]
+                loaded_images = load_images_parallel(batch_paths, max_workers=eff_workers)
+
+                for img_path in batch_paths:
+                    if stop_event is not None and stop_event.is_set():
+                        logger.info("Face detection cancelled at image %d/%d", processed_count, total_images)
+                        cancelled = True
+                        break
+
+                    img_file = os.path.basename(img_path)
+                    loaded = loaded_images.get(img_path)
+                    if loaded is None:
+                        _record_image_result(img_path, img_file, None, [], "unreadable")
+                        processed_count += 1
+                        logger.warning("Skipping unreadable image: %s", img_path)
+                        _emit_progress(processed_count, f"Skipped {img_file}")
+                        continue
+
+                    processed_img, original_img, scale = loaded
+                    h, w = original_img.shape[:2]
+                    img_area = h * w
+
+                    img_rgb = cv2.cvtColor(processed_img, cv2.COLOR_BGR2RGB)
+                    faces = list(_detect_faces_with_model(face_model, img_rgb) or [])
+
+                    if embedding_model is not None:
+                        for face in faces:
+                            embedding = _embed_face_with_model(embedding_model, img_rgb, face)
+                            if embedding is not None:
+                                face.embedding = np.asarray(embedding)
+
+                    if not faces:
+                        _record_image_result(img_path, img_file, original_img, [], "ok")
+                        logger.debug("No faces detected in %s", img_file)
+                        processed_count += 1
+                        _emit_progress(processed_count, f"Processed {img_file}")
+                        continue
+
+                    if scale != 1.0:
+                        for face in faces:
+                            face.bbox = face.bbox / scale
+
+                    filtered_faces = filter_faces(
+                        faces, original_img, img_area,
+                        min_face_size=min_face_size,
+                        min_confidence=min_confidence,
+                        min_face_ratio=min_face_ratio,
+                        foreground_ratio_threshold=foreground_ratio_threshold,
+                        blur_threshold=blur_threshold
+                    )
+
+                    if not filtered_faces:
+                        _record_image_result(img_path, img_file, original_img, [], "ok")
+                        logger.debug("No qualifying faces kept in %s", img_file)
+                        processed_count += 1
+                        _emit_progress(processed_count, f"Processed {img_file}")
+                        continue
+
+                    logger.info("Kept %d faces out of %d detected in %s", len(filtered_faces), len(faces), img_file)
+                    _record_image_result(img_path, img_file, original_img, filtered_faces, "ok")
+                    processed_count += 1
+                    _emit_progress(processed_count, f"Processed {img_file}")
+
+                _maybe_flush_checkpoint()
+                if cancelled:
+                    break
+
+        _maybe_flush_checkpoint(force=True)
+        if not cancelled:
+            ckpt.mark_completed()
+    finally:
+        if ckpt is not None:
+            ckpt.close()
+
+    if save_crops:
+        embeddings_file = os.path.join(output_folder, "face_embeddings_insightface.pkl")
+        with open(embeddings_file, "wb") as f:
+            pickle.dump(embeddings_dict, f)
 
     logger.info("Processing complete. Created embeddings for %d faces.", len(embeddings_dict))
     logger.info("Results saved to %s", output_folder)
@@ -759,33 +1141,59 @@ def compute_merge_suggestions(
         norm_vectors[folder_name] = arr / norm
 
     names = sorted(norm_vectors.keys())
-    if len(names) < 2:
+    if len(names) < 2 or min_similarity_pct >= 100.0:
         return []
 
+    if min_similarity_pct >= 99.0:
+        cos_cutoff = 0.995 - 1e-4
+    elif min_similarity_pct > 0.0:
+        p = float(min_similarity_pct) / 100.0
+        cos_cutoff = 0.2595 + math.log(p / (1.0 - p)) / 11.5 - 1e-4
+    elif min_similarity_pct == 0.0:
+        cos_cutoff = -1e-4
+    else:
+        cos_cutoff = -2.0
+
+    # Group by embedding length (matching prior ``va.shape != vb.shape`` skip behavior)
+    by_dim: dict[int, list[tuple[str, np.ndarray]]] = defaultdict(list)
+    for name in names:
+        vec = norm_vectors[name]
+        by_dim[int(vec.size)].append((name, vec))
+
     candidates: list[tuple[float, int, str, str, float]] = []
-    for i in range(len(names)):
-        na = names[i]
-        va = norm_vectors[na]
-        for j in range(i + 1, len(names)):
-            nb = names[j]
-            vb = norm_vectors[nb]
-            if va.shape != vb.shape:
-                continue
-            pair_key = tuple(sorted((na, nb)))
-            if pair_key in dismissed:
-                continue
-            cos = float(np.dot(va, vb))
-            pct = face_cosine_to_match_pct(cos)
-            if pct > min_similarity_pct:
-                ca = int(counts.get(na, 0))
-                cb = int(counts.get(nb, 0))
-                if (cb, na.lower()) > (ca, nb.lower()) and cb != ca:
-                    left, right = nb, na
-                elif ca == cb and nb.lower() < na.lower():
-                    left, right = nb, na
-                else:
-                    left, right = na, nb
-                candidates.append((pct, ca + cb, left, right, cos))
+    chunk_sz = 512
+    for group in by_dim.values():
+        g_len = len(group)
+        if g_len < 2:
+            continue
+        g_names = [item[0] for item in group]
+        mat = np.ascontiguousarray(np.vstack([item[1] for item in group]), dtype=np.float32)
+
+        for i0 in range(0, g_len, chunk_sz):
+            i1 = min(i0 + chunk_sz, g_len)
+            sim_block = mat[i0:i1] @ mat.T
+            rows, cols = np.where(sim_block > cos_cutoff)
+            for r, c in zip(rows.tolist(), cols.tolist()):
+                gi = i0 + r
+                if gi >= c:
+                    continue
+                na = g_names[gi]
+                nb = g_names[c]
+                pair_key = (na, nb) if na <= nb else (nb, na)
+                if pair_key in dismissed:
+                    continue
+                cos = float(sim_block[r, c])
+                pct = face_cosine_to_match_pct(cos)
+                if pct > min_similarity_pct:
+                    ca = int(counts.get(na, 0))
+                    cb = int(counts.get(nb, 0))
+                    if (cb, na.lower()) > (ca, nb.lower()) and cb != ca:
+                        left, right = nb, na
+                    elif ca == cb and nb.lower() < na.lower():
+                        left, right = nb, na
+                    else:
+                        left, right = na, nb
+                    candidates.append((pct, ca + cb, left, right, cos))
 
     # Deterministic descending similarity, then combined count, then names
     candidates.sort(key=lambda item: (-item[0], -item[1], item[2].lower(), item[3].lower()))
@@ -812,6 +1220,7 @@ def compute_rep_embeddings_from_folder(
     processed_folder: str,
     *,
     prefer_gpu: bool = True,
+    model_name: str = "buffalo_l",
 ) -> dict[str, list[float]]:
     """Extract & cache representative-face embeddings for an existing organized folder."""
     root = Path(processed_folder)
@@ -846,7 +1255,7 @@ def compute_rep_embeddings_from_folder(
         return {}
 
     try:
-        app = initialize_face_analyzer(prefer_gpu=prefer_gpu)
+        app = initialize_face_analyzer(prefer_gpu=prefer_gpu, model_name=model_name)
     except Exception as exc:
         logger.warning("Could not initialize face analyzer for similarity check: %s", exc)
         return {}
@@ -889,6 +1298,120 @@ def compute_rep_embeddings_from_folder(
     return embeddings
 
 
+def _load_faces_for_reorganize(output_folder: str) -> tuple[list[str], np.ndarray, dict[str, dict[str, Any]]]:
+    """Load detected faces from ``face_embeddings_insightface.pkl`` or ``checkpoint.sqlite``."""
+    embeddings_file = os.path.join(output_folder, "face_embeddings_insightface.pkl")
+    ckpt_file = get_checkpoint_path(output_folder)
+
+    if os.path.exists(embeddings_file):
+        with open(embeddings_file, "rb") as f:
+            embeddings_dict = pickle.load(f)
+        if not embeddings_dict:
+            return [], np.empty((0, 0), dtype=np.float32), {}
+
+        first_val = next(iter(embeddings_dict.values()))
+        is_new_format = isinstance(first_val, dict) and "embedding" in first_val
+        face_keys = list(embeddings_dict.keys())
+        meta_by_key: dict[str, dict[str, Any]] = {}
+        emb_list = []
+
+        for idx, face_key in enumerate(face_keys):
+            val = embeddings_dict[face_key]
+            if is_new_format:
+                emb = val["embedding"]
+                src_path = val.get("source_path", "")
+            else:
+                emb = val
+                image_folder = os.path.dirname(face_key)
+                original_files = glob(os.path.join(image_folder, "original_*"))
+                src_path = original_files[0] if original_files else ""
+
+            arr = np.asarray(emb, dtype=np.float32)
+            emb_list.append(arr)
+            meta_by_key[face_key] = {
+                "source_path": src_path,
+                "face_index": idx,
+                "bbox": (0.0, 0.0, 0.0, 0.0),
+                "face_area": 0.0,
+                "blur_value": 0.0,
+                "crop_path": face_key if os.path.isfile(face_key) else "",
+                "embedding": arr,
+            }
+        return face_keys, np.vstack(emb_list).astype(np.float32, copy=False), meta_by_key
+
+    if ckpt_file.is_file():
+        conn = sqlite3.connect(str(ckpt_file), timeout=30.0)
+        try:
+            rows = conn.execute(
+                """
+                SELECT face_id, source_path, face_index, x1, y1, x2, y2,
+                       face_area, blur_value, det_score, embedding, crop_path
+                FROM faces
+                ORDER BY source_path ASC, face_index ASC, face_id ASC
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+
+        if not rows:
+            return [], np.empty((0, 0), dtype=np.float32), {}
+
+        face_keys = []
+        meta_by_key = {}
+        emb_list = []
+        for row in rows:
+            src_path = str(row[1])
+            face_idx = int(row[2])
+            crop_path = str(row[11] or "")
+            key = crop_path if crop_path else f"{src_path}#face_{face_idx}_{int(row[0])}"
+            arr = np.frombuffer(row[10], dtype=np.float32).copy()
+            face_keys.append(key)
+            emb_list.append(arr)
+            meta_by_key[key] = {
+                "source_path": src_path,
+                "face_index": face_idx,
+                "bbox": (float(row[3]), float(row[4]), float(row[5]), float(row[6])),
+                "face_area": float(row[7]),
+                "blur_value": float(row[8]),
+                "det_score": float(row[9]),
+                "crop_path": crop_path,
+                "embedding": arr,
+            }
+        return face_keys, np.vstack(emb_list).astype(np.float32, copy=False), meta_by_key
+
+    return [], np.empty((0, 0), dtype=np.float32), {}
+
+
+def _extract_deferred_representative_crop(
+    person_id: str,
+    dest_path: str,
+    rec: dict[str, Any],
+) -> bool:
+    """Decode one source photo and write the representative face crop for a person folder."""
+    src_path = rec.get("source_path", "")
+    if not src_path:
+        return False
+    _, orig_img, _ = formats.load_image_bgr(src_path, max_size=0)
+    if orig_img is None:
+        return False
+
+    orig_h, orig_w = orig_img.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in rec["bbox"]]
+    fw, fh = max(1, x2 - x1), max(1, y2 - y1)
+    margin_h = int(0.4 * fh)
+    margin_w = int(0.3 * fw)
+
+    crop_y1 = max(0, y1 - margin_h)
+    crop_y2 = min(orig_h, y2 + margin_h)
+    crop_x1 = max(0, x1 - margin_w)
+    crop_x2 = min(orig_w, x2 + margin_w)
+    if crop_y2 <= crop_y1 or crop_x2 <= crop_x1:
+        return False
+
+    face_img = orig_img[crop_y1:crop_y2, crop_x1:crop_x2]
+    return formats.save_image_bgr(dest_path, face_img)
+
+
 def reorganize_by_person(
     output_folder,
     input_folder=None,
@@ -899,6 +1422,8 @@ def reorganize_by_person(
     min_group_faces: int = 3,
     progress_callback=None,
     stop_event: threading.Event | None = None,
+    progress_info_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+    force_ivf_k: Optional[int] = None,
 ):
     """
     Reorganizes the photos by person based on face embeddings from InsightFace.
@@ -915,6 +1440,8 @@ def reorganize_by_person(
         min_group_faces (int): Minimum detected faces for ``all_group_photos`` (default: 3)
         progress_callback: Optional callback(current, total, message)
         stop_event: Optional cooperative cancellation event
+        progress_info_callback: Optional rich telemetry callback receiving a status dict
+        force_ivf_k: Optional override for IVF bucket count during clustering
 
     Returns:
         dict: A dictionary with person IDs as keys and lists of original image paths as values
@@ -926,165 +1453,58 @@ def reorganize_by_person(
 
     logger.info("Reorganizing photos by person using InsightFace embeddings...")
 
-    # Load embeddings
-    embeddings_file = os.path.join(output_folder, "face_embeddings_insightface.pkl")
-    if not os.path.exists(embeddings_file):
-        logger.warning("InsightFace embeddings file not found: %s", embeddings_file)
+    face_paths, face_embeddings, meta_by_key = _load_faces_for_reorganize(output_folder)
+    if not face_paths:
+        logger.warning("No face embeddings found in %s", output_folder)
         return {}, ""
 
-    with open(embeddings_file, "rb") as f:
-        embeddings_dict = pickle.load(f)
+    cluster_start = time.monotonic()
 
-    if not embeddings_dict:
-        logger.info("No embeddings found")
+    def _on_cluster_progress(cur: int, tot: int, msg: str) -> None:
+        if progress_info_callback is not None:
+            elapsed = max(1e-6, time.monotonic() - cluster_start)
+            progress_info_callback(
+                {
+                    "step": 2,
+                    "substage": "cluster",
+                    "phase": "clustering",
+                    "current": int(cur),
+                    "total": int(tot),
+                    "unit": "percent",
+                    "faces_found": len(face_paths),
+                    "faces_total": len(face_paths),
+                    "rate": len(face_paths) / elapsed if cur >= tot else 0.0,
+                    "eta_seconds": None,
+                    "message": msg,
+                }
+            )
+        elif progress_callback is not None:
+            progress_callback(cur, tot, msg)
+
+    embs_mat = np.asarray(face_embeddings, dtype=np.float32)
+    labels = cluster_face_embeddings(
+        embs_mat,
+        similarity_threshold=similarity_threshold,
+        progress_callback=_on_cluster_progress,
+        stop_event=stop_event,
+        force_ivf_k=force_ivf_k,
+    )
+    if labels is None:
+        logger.info("Person grouping cancelled during clustering.")
         return {}, ""
 
-    # Check data format (handle legacy vs new format)
-    first_val = next(iter(embeddings_dict.values()))
-    is_new_format = isinstance(first_val, dict) and "embedding" in first_val
-
-    # Extract face paths and embeddings
-    face_paths = list(embeddings_dict.keys())
-
-    if is_new_format:
-        face_embeddings = np.array([v["embedding"] for v in embeddings_dict.values()])
-    else:
-        face_embeddings = np.array(list(embeddings_dict.values()))
-
-    # Create a persons dictionary
-    persons = {}  # person_id -> [face_paths]
-    person_counter = 0
-
-    # First pass: Group faces by similarity
-    for i, (face_path, embedding) in enumerate(zip(face_paths, face_embeddings)):
-        if stop_event is not None and stop_event.is_set():
-            logger.info("Person grouping cancelled during clustering.")
-            return {}, ""
-
-        logger.debug("Processing face %d/%d", i + 1, len(face_paths))
-
-        assigned_to_existing = False
-        best_match_score = 0.0
-        best_match_id = None
-
-        embedding_norm = _safe_normalize_vector(embedding)
-
-        for person_id, person_faces in persons.items():
-            if is_new_format:
-                person_embeddings = np.array([embeddings_dict[f]["embedding"] for f in person_faces])
-            else:
-                person_embeddings = np.array([embeddings_dict[f] for f in person_faces])
-
-            person_embeddings_norm = _safe_normalize_matrix(person_embeddings)
-            similarities = np.dot(person_embeddings_norm, embedding_norm)
-
-            if len(similarities) > 3:
-                top_similarities = np.sort(similarities)[-3:]
-                avg_similarity = float(np.mean(top_similarities))
-            else:
-                avg_similarity = float(np.max(similarities))
-
-            if avg_similarity > best_match_score:
-                best_match_score = avg_similarity
-                best_match_id = person_id
-
-            if avg_similarity > similarity_threshold:
-                persons[person_id].append(face_path)
-                assigned_to_existing = True
-                logger.debug("Assigned to existing person %s (similarity: %.3f)", person_id, avg_similarity)
-                break
-
-        if not assigned_to_existing:
-            profile_threshold = similarity_threshold * 0.9
-
-            if best_match_score > profile_threshold and best_match_id is not None:
-                persons[best_match_id].append(face_path)
-                logger.debug(
-                    "Assigned to existing person %s as possible profile (similarity: %.3f)",
-                    best_match_id,
-                    best_match_score,
-                )
-            else:
-                person_id = f"rename_{person_counter}"
-                persons[person_id] = [face_path]
-                person_counter += 1
-                logger.debug("Created new person %s", person_id)
+    persons: dict[str, list[str]] = {}
+    for face_path, lbl in zip(face_paths, labels.tolist()):
+        persons.setdefault(f"rename_{lbl}", []).append(face_path)
 
     logger.info("Found %d unique persons", len(persons))
 
-    # Second pass: Merge small clusters
-    small_cluster_threshold = 2
-    merge_happened = True
-
-    while merge_happened:
-        if stop_event is not None and stop_event.is_set():
-            logger.info("Person grouping cancelled during cluster merge.")
-            return {}, ""
-
-        merge_happened = False
-
-        small_clusters = {pid: faces for pid, faces in persons.items() if len(faces) <= small_cluster_threshold}
-        large_clusters = {pid: faces for pid, faces in persons.items() if len(faces) > small_cluster_threshold}
-
-        for small_pid, small_faces in small_clusters.items():
-            if small_pid not in persons:
-                continue
-
-            best_match_score = 0.0
-            best_match_pid = None
-
-            for large_pid, large_faces in large_clusters.items():
-                if small_pid == large_pid:
-                    continue
-
-                max_sim = 0.0
-                for small_face in small_faces:
-                    if is_new_format:
-                        small_emb = embeddings_dict[small_face]["embedding"]
-                    else:
-                        small_emb = embeddings_dict[small_face]
-
-                    small_emb_norm = _safe_normalize_vector(small_emb)
-
-                    for large_face in large_faces:
-                        if is_new_format:
-                            large_emb = embeddings_dict[large_face]["embedding"]
-                        else:
-                            large_emb = embeddings_dict[large_face]
-
-                        large_emb_norm = _safe_normalize_vector(large_emb)
-                        sim = float(np.dot(small_emb_norm, large_emb_norm))
-                        max_sim = max(max_sim, sim)
-
-                if max_sim > best_match_score:
-                    best_match_score = max_sim
-                    best_match_pid = large_pid
-
-            profile_merge_threshold = similarity_threshold * 0.85
-            if best_match_score > profile_merge_threshold and best_match_pid is not None:
-                logger.debug(
-                    "Merging small cluster %s into %s (similarity: %.3f)",
-                    small_pid,
-                    best_match_pid,
-                    best_match_score,
-                )
-                persons[best_match_pid].extend(persons[small_pid])
-                del persons[small_pid]
-                merge_happened = True
-                break
-
     # Map face paths to original images
-    face_to_original = {}
-
-    if is_new_format:
-        for face_path in face_paths:
-            face_to_original[face_path] = embeddings_dict[face_path]["source_path"]
-    else:
-        for face_path in face_paths:
-            image_folder = os.path.dirname(face_path)
-            original_files = glob(os.path.join(image_folder, "original_*"))
-            if original_files:
-                face_to_original[face_path] = original_files[0]
+    face_to_original = {
+        face_path: meta_by_key[face_path]["source_path"]
+        for face_path in face_paths
+        if meta_by_key[face_path]["source_path"]
+    }
 
     # Create output directory
     base_dir = input_folder if input_folder else "."
@@ -1115,14 +1535,44 @@ def reorganize_by_person(
     }
     logger.info("Found %d images with %d or more detected faces", len(group_photos), min_group_faces)
 
-    # Create person folders and copy images deterministically
+    # Create person folders, copy/extract representative faces, and plan deterministic copy jobs
     persons_to_originals = {}
     person_rep_embeddings = {}
     total_persons = len(persons)
+    deferred_rep_tasks: list[tuple[str, str, dict[str, Any]]] = []
+    copy_jobs: list[tuple[str, str]] = []
 
-    for idx, (person_id, person_face_paths) in enumerate(persons.items(), start=1):
+    def _plan_folder_copies(src_paths: list[str], dest_dir: str, extra_reserved: set[str] | None = None) -> None:
+        used_lower: set[str] = set(extra_reserved) if extra_reserved else set()
+        try:
+            with os.scandir(dest_dir) as it:
+                for entry in it:
+                    used_lower.add(entry.name.lower())
+        except OSError:
+            pass
+        dest_abs = os.path.normcase(os.path.abspath(dest_dir))
+        for src_path in src_paths:
+            if not src_path or not os.path.isfile(src_path):
+                continue
+            src_abs = os.path.normcase(os.path.abspath(src_path))
+            base_name = os.path.basename(src_path)
+            cand_name = base_name
+            if cand_name.lower() in used_lower:
+                existing_abs = os.path.normcase(os.path.join(dest_abs, cand_name))
+                if src_abs == existing_abs:
+                    continue
+                stem, ext = os.path.splitext(base_name)
+                counter = 2
+                cand_name = f"{stem}_{counter}{ext}"
+                while cand_name.lower() in used_lower:
+                    counter += 1
+                    cand_name = f"{stem}_{counter}{ext}"
+            used_lower.add(cand_name.lower())
+            copy_jobs.append((src_path, os.path.join(dest_dir, cand_name)))
+
+    for person_id, person_face_paths in persons.items():
         if stop_event is not None and stop_event.is_set():
-            logger.info("Person grouping cancelled while copying person folders.")
+            logger.info("Person grouping cancelled while preparing person folders.")
             return persons_to_originals, processed_folder
 
         original_paths = {
@@ -1136,18 +1586,39 @@ def reorganize_by_person(
         person_folder = os.path.join(processed_folder, person_id)
         os.makedirs(person_folder, exist_ok=True)
 
+        reserved_rep: set[str] = set()
         # Representative face
         if person_face_paths:
             try:
-                rep_face_path = max(
-                    person_face_paths,
-                    key=lambda f: (os.path.getsize(f) if os.path.exists(f) else 0, f),
-                )
-                rep_face_dest = os.path.join(person_folder, f"{person_id}_representative_face.jpg")
-                shutil.copy2(rep_face_path, rep_face_dest)
+                existing_crops = [
+                    f for f in person_face_paths
+                    if meta_by_key[f]["crop_path"] and os.path.exists(meta_by_key[f]["crop_path"])
+                ]
+                rep_filename = f"{person_id}_representative_face.jpg"
+                rep_face_dest = os.path.join(person_folder, rep_filename)
+                reserved_rep.add(rep_filename.lower())
 
-                entry = embeddings_dict.get(rep_face_path)
-                raw_emb = entry.get("embedding") if (is_new_format and isinstance(entry, dict)) else entry
+                if existing_crops:
+                    rep_key = max(
+                        existing_crops,
+                        key=lambda f: (os.path.getsize(meta_by_key[f]["crop_path"]), f),
+                    )
+                    shutil.copy2(meta_by_key[rep_key]["crop_path"], rep_face_dest)
+                else:
+                    # Deferred crop mode: rank by det_score^2 * sharpness * sqrt(area) with deterministic tie-break
+                    rep_key = max(
+                        person_face_paths,
+                        key=lambda f: (
+                            (max(0.1, float(meta_by_key[f].get("det_score") or 1.0)) ** 2)
+                            * min(float(meta_by_key[f]["blur_value"]), 500.0)
+                            * math.sqrt(max(1.0, float(meta_by_key[f]["face_area"]))),
+                            meta_by_key[f]["source_path"],
+                            -int(meta_by_key[f]["face_index"]),
+                        ),
+                    )
+                    deferred_rep_tasks.append((person_id, rep_face_dest, meta_by_key[rep_key]))
+
+                raw_emb = meta_by_key[rep_key].get("embedding")
                 if raw_emb is not None:
                     emb_norm = _safe_normalize_vector(np.asarray(raw_emb, dtype=np.float32))
                     if emb_norm.size > 0 and float(np.linalg.norm(emb_norm)) > 0:
@@ -1155,34 +1626,135 @@ def reorganize_by_person(
             except Exception as exc:
                 logger.warning("Error creating representative face for %s: %s", person_id, exc)
 
-        # Copy original images using deduplicating copy_unique
-        for original_path in sorted_originals:
-            if stop_event is not None and stop_event.is_set():
-                logger.info("Person grouping cancelled while copying originals.")
-                return persons_to_originals, processed_folder
-            try:
-                formats.copy_unique(original_path, person_folder)
-            except Exception as exc:
-                logger.warning("Error copying %s: %s", original_path, exc)
+        _plan_folder_copies(sorted_originals, person_folder, extra_reserved=reserved_rep)
 
-        logger.info("Copied %d images to folder %s", len(sorted_originals), person_id)
-        if progress_callback:
-            progress_callback(idx, total_persons, f"Organized {person_id}")
+    if deferred_rep_tasks and (stop_event is None or not stop_event.is_set()):
+        rep_total = len(deferred_rep_tasks)
+        rep_workers = min(8, os.cpu_count() or 4)
+        rep_done = 0
+        last_rep_emit = 0.0
+        with ThreadPoolExecutor(max_workers=rep_workers) as rep_exec:
+            fut_to_pid = {
+                rep_exec.submit(_extract_deferred_representative_crop, pid, dst, rec): pid
+                for pid, dst, rec in deferred_rep_tasks
+            }
+            for fut in as_completed(fut_to_pid):
+                pid = fut_to_pid[fut]
+                rep_done += 1
+                try:
+                    fut.result()
+                except Exception as exc:
+                    logger.warning("Failed extracting representative crop for %s: %s", pid, exc)
+                now = time.monotonic()
+                if progress_info_callback is not None and (rep_done == rep_total or now - last_rep_emit >= 0.1):
+                    last_rep_emit = now
+                    progress_info_callback(
+                        {
+                            "step": 2,
+                            "substage": "rep_faces",
+                            "phase": "rep_faces",
+                            "current": rep_done,
+                            "total": rep_total,
+                            "unit": "faces",
+                            "faces_found": len(face_paths),
+                            "persons_found": total_persons,
+                            "rate": 0.0,
+                            "eta_seconds": None,
+                            "message": f"Saving representative portraits ({rep_done:,} / {rep_total:,})...",
+                        }
+                    )
 
-    # Handle group photos
+    # Plan group photos copies
     group_readme_path = os.path.join(group_photos_folder, "README.txt")
     with open(group_readme_path, "w", encoding="utf-8") as f:
         f.write("GROUP PHOTOS\n=============\n\n")
         f.write(f"This folder contains photos where {min_group_faces} or more faces were detected.\n")
 
-    for original_path in sorted(group_photos.keys()):
-        if stop_event is not None and stop_event.is_set():
-            logger.info("Person grouping cancelled while copying group photos.")
-            return persons_to_originals, processed_folder
-        try:
-            formats.copy_unique(original_path, group_photos_folder)
-        except Exception as exc:
-            logger.warning("Error copying group photo %s: %s", original_path, exc)
+    _plan_folder_copies(sorted(group_photos.keys()), group_photos_folder, extra_reserved={"readme.txt"})
+
+    # Group copy jobs by source path so each source file stays hot in OS page cache
+    copy_jobs.sort(key=lambda job: job[0])
+
+    # Execute all independent full-file copies in parallel (never hard-links)
+    total_files = len(copy_jobs)
+    if total_files > 0:
+        copy_start = time.monotonic()
+        copied_files = 0
+        last_copy_emit = 0.0
+        copy_workers = 4
+
+        def _do_copy(job: tuple[str, str]) -> str:
+            src_p, dst_p = job
+            shutil.copy2(src_p, dst_p)
+            return dst_p
+
+        with ThreadPoolExecutor(max_workers=copy_workers) as copy_exec:
+            pending_iter = iter(copy_jobs)
+            in_flight: dict[Any, tuple[str, str]] = {}
+            max_queued = copy_workers * 8
+
+            while len(in_flight) < max_queued:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                try:
+                    job = next(pending_iter)
+                except StopIteration:
+                    break
+                in_flight[copy_exec.submit(_do_copy, job)] = job
+
+            while in_flight:
+                if stop_event is not None and stop_event.is_set():
+                    for fut in in_flight:
+                        fut.cancel()
+                    logger.info("Person grouping cancelled while copying photos.")
+                    return persons_to_originals, processed_folder
+
+                done_batch = next(as_completed(in_flight), None)
+                if done_batch is None:
+                    break
+                job = in_flight.pop(done_batch)
+                copied_files += 1
+                try:
+                    done_batch.result()
+                except Exception as exc:
+                    logger.warning("Error copying %s -> %s: %s", job[0], job[1], exc)
+
+                while len(in_flight) < max_queued:
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    try:
+                        nxt = next(pending_iter)
+                    except StopIteration:
+                        break
+                    in_flight[copy_exec.submit(_do_copy, nxt)] = nxt
+
+                now = time.monotonic()
+                if copied_files == total_files or now - last_copy_emit >= 0.08:
+                    last_copy_emit = now
+                    elapsed = max(1e-6, now - copy_start)
+                    rate = copied_files / elapsed if elapsed > 0.1 else 0.0
+                    eta = ((total_files - copied_files) / rate) if rate > 0.0 else None
+                    msg = f"Copied {copied_files:,} / {total_files:,} photos"
+                    if progress_callback:
+                        progress_callback(copied_files, total_files, msg)
+                    if progress_info_callback is not None:
+                        progress_info_callback(
+                            {
+                                "step": 2,
+                                "substage": "copy",
+                                "phase": "copying",
+                                "current": copied_files,
+                                "total": total_files,
+                                "unit": "files",
+                                "faces_found": len(face_paths),
+                                "persons_found": total_persons,
+                                "rate": rate,
+                                "eta_seconds": eta,
+                                "message": msg,
+                            }
+                        )
+    elif progress_callback:
+        progress_callback(total_persons, max(1, total_persons), f"Organized {total_persons} people")
 
     # Save metadata
     persons_file = os.path.join(processed_folder, "persons_to_originals.pkl")
@@ -1227,32 +1799,38 @@ def clean_filenames(processed_folder, session_id=None):
 
     renamed_count = 0
 
-    for folder_name in os.listdir(target_path):
-        folder_path = os.path.join(target_path, folder_name)
+    try:
+        top_entries = list(os.scandir(target_path))
+    except OSError as exc:
+        logger.warning("Error scanning %s: %s", target_path, exc)
+        return 0
 
-        if not os.path.isdir(folder_path) or folder_name == "all_group_photos":
+    for folder_entry in top_entries:
+        if folder_entry.name == "all_group_photos" or not folder_entry.is_dir(follow_symlinks=False):
             continue
-
-        for filename in os.listdir(folder_path):
-            if not os.path.isfile(os.path.join(folder_path, filename)):
-                continue
-
-            if "representative_face" in filename or "alt_" in filename:
-                continue
-
-            if filename.startswith("original_"):
-                old_path = os.path.join(folder_path, filename)
-                new_filename = filename[9:]
-                new_path = os.path.join(folder_path, new_filename)
-
-                try:
-                    if os.path.exists(new_path):
-                        os.remove(old_path)
-                    else:
-                        os.rename(old_path, new_path)
-                    renamed_count += 1
-                except Exception as exc:
-                    logger.warning("Error renaming %s: %s", filename, exc)
+        folder_path = folder_entry.path
+        try:
+            with os.scandir(folder_path) as it:
+                for file_entry in it:
+                    filename = file_entry.name
+                    if not filename.startswith("original_"):
+                        continue
+                    if "representative_face" in filename or "alt_" in filename:
+                        continue
+                    if not file_entry.is_file(follow_symlinks=False):
+                        continue
+                    old_path = file_entry.path
+                    new_path = os.path.join(folder_path, filename[9:])
+                    try:
+                        if os.path.exists(new_path):
+                            os.remove(old_path)
+                        else:
+                            os.rename(old_path, new_path)
+                        renamed_count += 1
+                    except Exception as exc:
+                        logger.warning("Error renaming %s: %s", filename, exc)
+        except OSError as exc:
+            logger.warning("Error scanning folder %s: %s", folder_path, exc)
 
     logger.info("Renamed %d files", renamed_count)
     return renamed_count

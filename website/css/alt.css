@@ -415,6 +415,45 @@ h1 {
 
 .button.secondary:hover { border-color: rgba(244, 236, 216, 0.68); }
 
+.hero-beta-note {
+    margin: 0.85rem 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.42rem 0.55rem;
+    color: var(--muted);
+    font-size: 0.84rem;
+    line-height: 1.45;
+}
+
+.beta-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.14rem 0.52rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 216, 107, 0.42);
+    background: rgba(255, 216, 107, 0.11);
+    color: var(--hand-yellow);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.hero-beta-note a {
+    color: var(--paper);
+    text-decoration: underline;
+    text-decoration-color: rgba(238, 229, 207, 0.45);
+    text-underline-offset: 3px;
+    font-weight: 650;
+}
+
+.hero-beta-note a:hover {
+    color: var(--hand-yellow);
+    text-decoration-color: var(--hand-yellow);
+}
+
 .hero-media { margin: 0; }
 
 .carousel-frame,
@@ -1186,6 +1225,12 @@ html[dir="rtl"] .demo .section-intro {
     }
 
     .button span { margin-top: 0.15rem; font-size: 0.72rem; }
+
+    .hero-beta-note {
+        margin-top: 0.6rem;
+        font-size: 0.76rem;
+        gap: 0.3rem 0.45rem;
+    }
 
     .workflow-list,
     .developer-grid,

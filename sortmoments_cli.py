@@ -437,6 +437,8 @@ def run_sortmoments(options: CliOptions) -> Path:
             model_name=options.model_name,
             det_size=options.det_size,
             recursive=options.recursive,
+            save_crops=options.keep_temp,
+            resume=not options.overwrite,
         )
 
         _persons, processed_folder = reorganize_by_person(

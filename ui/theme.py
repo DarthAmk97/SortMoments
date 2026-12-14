@@ -191,14 +191,27 @@ QPushButton[navItem="true"][active="true"] {{
     border-radius: 10px;
 }}
 
-#ModelBadge {{
+QPushButton#ModelBadge {{
     background-color: {c['bg_tertiary']};
     color: {c['text_secondary']};
     border: 1px solid {c['border']};
-    border-radius: 5px;
-    padding: 2px 6px;
+    border-radius: 6px;
+    padding: 2px 7px;
     font-size: 10px;
     font-weight: 600;
+    min-height: 18px;
+}}
+
+QPushButton#ModelBadge:hover {{
+    background-color: rgba(139, 92, 246, 0.22);
+    color: {c['text_primary']};
+    border-color: {c['accent_hover']};
+}}
+
+QPushButton#ModelBadge[pulse="true"] {{
+    background-color: rgba(139, 92, 246, 0.34);
+    color: #ffffff;
+    border: 1px solid {c['accent_hover']};
 }}
 
 /* Top Bar Source Folder Pill & Inputs */

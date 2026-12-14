@@ -19,13 +19,14 @@ A free, open-source desktop application that automatically groups your photos by
 
 ## Features
 
-- **AI-Powered Face Detection** - Uses InsightFace with the `buffalo_l` model for accurate face detection and recognition
+- **AI-Powered Face Detection & Switchable Backbones** - Uses InsightFace with `buffalo_l` out of the box and supports on-demand switching to `antelopev2` from the bottom-left model badge or Settings
 - **Broad Image Format Support** - Supports JPG, JPEG, PNG, BMP, WebP, HEIC/HEIF (`pillow-heif`), and JPEG-XL `.jxl` (`pillow-jxl-plugin`) with automatic EXIF orientation handling
 - **Recursive Subfolder Scanning** - Scans nested subfolders automatically while preserving unique filenames on collisions (disable via Settings or `--no-recursive`)
-- **Automatic Grouping & Group Photos (3+ Faces)** - Groups photos by person based on face similarity and copies photos containing **3 or more faces** into `all_group_photos/`
+- **Crash-Safe Resume & Scalable Clustering** - Checkpoints processed photos to SQLite so interrupted runs resume safely and scales cleanly to large photo libraries
+- **Automatic Grouping, Merge Slider & Group Photos (3+ Faces)** - Groups photos by person with an adjustable merge suggestion threshold slider and copies photos containing **3 or more faces** into `all_group_photos/`
 - **GPU Accelerated** - Supports DirectML (any GPU on Windows), CUDA, or CPU fallback
 - **Privacy First** - All processing happens locally on your machine. No data leaves your computer
-- **Modern Interface & Diagnostics** - Dark-themed PyQt6 desktop app with live progress, built-in lightbox viewer, and a **Diagnostics & Logs** panel to copy redacted Markdown summaries or export diagnostic ZIPs (logs only, never photos)
+- **Modern Interface & Diagnostics** - Dark-themed PyQt6 desktop app with an informative live progress bar (counts, faces found, speed, ETA), built-in lightbox viewer, and a **Diagnostics & Logs** panel to copy redacted Markdown summaries or export diagnostic ZIPs (logs only, never photos)
 - **Free & Open Source** - MIT licensed, free forever
 
 ---
@@ -35,6 +36,7 @@ A free, open-source desktop application that automatically groups your photos by
 ### Option 1: Download Pre-built Executable (Recommended)
 
 1. Download `SortMoments.exe` from [sortmoments.com](https://sortmoments.com) or [GitHub Releases](https://github.com/DarthAmk97/SortMoments/releases)
+   - For large libraries (speedups, crash-safe resume, merge threshold slider & switchable `antelopev2` backbone), grab the **[v1.1 (beta) Windows build](https://github.com/DarthAmk97/SortMoments/releases/tag/v1.1-beta)**
 2. Run the executable (no installation required)
 3. Drag & drop a folder containing your photos anywhere onto the window
 4. Click **Start Organizing**

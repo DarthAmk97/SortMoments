@@ -13,6 +13,7 @@ import pickle
 import shutil
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -45,6 +47,7 @@ from ui.dialogs import (
     DiagnosticsDialog,
     ImageViewer,
     MergeConfirmDialog,
+    ModelSwitcherDialog,
     RenamePersonDialog,
     open_path_in_system,
     show_error_with_diagnostics,
@@ -132,6 +135,28 @@ PROCESSING_AVAILABLE = False
 IMPORT_ERROR: str | None = None
 
 try:
+    from sortmoments.model_packs import is_model_pack_installed
+except ImportError:
+    def is_model_pack_installed(model_name: str = "buffalo_l", **_kwargs: Any) -> bool:  # type: ignore[misc]
+        return model_name == "buffalo_l"
+
+try:
+    from sortmoments.checkpoint import (
+        compute_settings_hash,
+        inspect_checkpoint,
+        remove_checkpoint_files,
+    )
+except ImportError:
+    def compute_settings_hash(**_kwargs: Any) -> str:  # type: ignore[misc]
+        return ""
+
+    def inspect_checkpoint(*_args: Any, **_kwargs: Any) -> dict[str, Any] | None:  # type: ignore[misc]
+        return None
+
+    def remove_checkpoint_files(*_args: Any, **_kwargs: Any) -> None:  # type: ignore[misc]
+        return None
+
+try:
     from sortmoments.pipeline import (
         clean_filenames,
         compute_merge_suggestions,
@@ -210,6 +235,7 @@ class ProcessingThread(QThread):
     status_update = pyqtSignal(str)
     progress_update = pyqtSignal(int)
     detail_progress = pyqtSignal(int, int, int, str)  # step (1-3), current, total, message
+    stage_progress = pyqtSignal(dict)  # honest weighted telemetry dict
     finished_success = pyqtSignal(str, int)  # processed_folder, person_count
     results_summary = pyqtSignal(dict)
     finished_error = pyqtSignal(str)
@@ -223,6 +249,8 @@ class ProcessingThread(QThread):
         recursive: bool = True,
         min_group_faces: int = 3,
         prefer_gpu: bool = True,
+        model_name: str = "buffalo_l",
+        resume: bool = True,
         parent: Any = None,
     ) -> None:
         super().__init__(parent)
@@ -231,6 +259,8 @@ class ProcessingThread(QThread):
         self.recursive = bool(recursive)
         self.min_group_faces = int(min_group_faces)
         self.prefer_gpu = bool(prefer_gpu)
+        self.model_name = str(model_name or "buffalo_l")
+        self.resume = bool(resume)
         self._stop_requested = False
         self._stop_event = threading.Event()
 
@@ -242,16 +272,54 @@ class ProcessingThread(QThread):
     def _is_stopped(self) -> bool:
         return self._stop_requested or self._stop_event.is_set()
 
+    @staticmethod
+    def _compute_weighted_percent(substage: str, current: int, total: int, fallback: int) -> int:
+        safe_total = max(1, int(total))
+        ratio = max(0.0, min(1.0, float(current) / safe_total)) if total > 0 else 0.0
+        if substage == "detect":
+            return max(2, min(70, int(round(ratio * 70))))
+        if substage in ("cluster", "clustering"):
+            return max(70, min(80, 70 + int(round(ratio * 10))))
+        if substage == "rep_faces":
+            return max(80, min(83, 80 + int(round(ratio * 3))))
+        if substage in ("copy", "copying"):
+            return max(83, min(99, 83 + int(round(ratio * 16))))
+        if substage == "finalize":
+            return 99
+        return max(0, min(100, int(fallback)))
+
     def run(self) -> None:
         APP_LOGGER.info(
-            "Starting processing for folder=%s recursive=%s similarity=%.2f min_group_faces=%d prefer_gpu=%s",
+            "Starting processing for folder=%s recursive=%s similarity=%.2f min_group_faces=%d prefer_gpu=%s resume=%s",
             self.input_folder,
             self.recursive,
             self.similarity_threshold,
             self.min_group_faces,
             self.prefer_gpu,
+            self.resume,
         )
         output_folder = os.path.join(self.input_folder, "face_detection_output")
+        last_stage_emit = 0.0
+        last_substage = ""
+        saw_detect_info = False
+        saw_reorg_info = False
+
+        def _emit_stage(info: dict[str, Any], *, force: bool = False) -> None:
+            nonlocal last_stage_emit, last_substage
+            now = time.monotonic()
+            substage = str(info.get("substage", ""))
+            cur = int(info.get("current", 0))
+            tot = int(info.get("total", 0))
+            if (
+                not force
+                and substage == last_substage
+                and (tot <= 0 or cur < tot)
+                and (now - last_stage_emit) < 0.10
+            ):
+                return
+            last_stage_emit = now
+            last_substage = substage
+            self.stage_progress.emit(dict(info))
 
         try:
             if self._is_stopped():
@@ -261,18 +329,67 @@ class ProcessingThread(QThread):
             # Step 1: Detect faces and compute embeddings
             self.status_update.emit("Detecting faces and creating embeddings...")
             self.detail_progress.emit(1, 0, 0, "Initializing face detection model...")
-            self.progress_update.emit(3)
+            self.progress_update.emit(2)
+            _emit_stage(
+                {
+                    "step": 1,
+                    "substage": "detect",
+                    "current": 0,
+                    "total": 0,
+                    "unit": "photos",
+                    "percent": 2,
+                    "message": "Initializing face detection model...",
+                    "faces_found": 0,
+                    "resumed_count": 0,
+                    "rate": 0.0,
+                    "eta_seconds": None,
+                },
+                force=True,
+            )
             os.makedirs(output_folder, exist_ok=True)
+            detect_start_mono = time.monotonic()
 
             def _on_detect_progress(current: int, total: int, message: str) -> None:
                 if self._is_stopped():
                     return
-                safe_total = max(1, int(total))
-                pct = 5 + int((int(current) / safe_total) * 70)
-                pct = max(5, min(75, pct))
+                pct = self._compute_weighted_percent("detect", int(current), int(total), 5)
                 self.detail_progress.emit(1, int(current), int(total), str(message))
                 self.progress_update.emit(pct)
                 self.status_update.emit(str(message))
+                if not saw_detect_info:
+                    elapsed = max(1e-6, time.monotonic() - detect_start_mono)
+                    rate = (int(current) / elapsed) if int(current) > 0 and elapsed > 0.2 else 0.0
+                    eta = ((max(0, int(total) - int(current)) / rate) if rate > 0.0 and total > 0 else None)
+                    _emit_stage(
+                        {
+                            "step": 1,
+                            "substage": "detect",
+                            "current": int(current),
+                            "total": int(total),
+                            "unit": "photos",
+                            "percent": pct,
+                            "message": str(message),
+                            "faces_found": None,
+                            "resumed_count": 0,
+                            "rate": rate,
+                            "eta_seconds": eta,
+                        },
+                        force=(total > 0 and int(current) >= int(total)),
+                    )
+
+            def _on_detect_info(info: dict[str, Any]) -> None:
+                nonlocal saw_detect_info
+                if self._is_stopped():
+                    return
+                saw_detect_info = True
+                cur = int(info.get("current", 0))
+                tot = int(info.get("total", 0))
+                pct = self._compute_weighted_percent("detect", cur, tot, 5)
+                payload = dict(info)
+                payload.setdefault("step", 1)
+                payload.setdefault("substage", "detect")
+                payload["percent"] = pct
+                _emit_stage(payload)
 
             embeddings_dict = _call_with_supported_kwargs(
                 detect_and_embed_faces,
@@ -283,37 +400,90 @@ class ProcessingThread(QThread):
                 min_face_ratio=0.005,
                 foreground_ratio_threshold=0.05,
                 blur_threshold=50,
-                batch_size=8,
-                max_workers=4,
+                batch_size=16,
+                max_workers=None,
                 recursive=self.recursive,
                 progress_callback=_on_detect_progress,
+                progress_info_callback=_on_detect_info,
                 stop_event=self._stop_event,
                 prefer_gpu=self.prefer_gpu,
+                model_name=self.model_name,
+                save_crops=False,
+                resume=self.resume,
             )
 
             if self._is_stopped():
-                shutil.rmtree(output_folder, ignore_errors=True)
+                # Crash-safe resume: preserve checkpoint inside output_folder
                 self.finished_stopped.emit()
                 return
 
             face_count = len(embeddings_dict) if embeddings_dict else 0
             APP_LOGGER.info("Step 1 completed: %d faces embedded", face_count)
-            self.progress_update.emit(75)
+            self.progress_update.emit(70)
 
-            # Step 2: Cluster faces by person
+            # Step 2: Cluster faces by person and copy photos
             self.status_update.emit("Grouping photos by person...")
             self.detail_progress.emit(2, 0, 0, "Clustering detected faces by identity...")
-            self.progress_update.emit(78)
+            self.progress_update.emit(70)
+            _emit_stage(
+                {
+                    "step": 2,
+                    "substage": "cluster",
+                    "current": 0,
+                    "total": 100,
+                    "unit": "percent",
+                    "percent": 70,
+                    "message": "Clustering detected faces by identity...",
+                    "faces_found": face_count,
+                    "rate": 0.0,
+                    "eta_seconds": None,
+                },
+                force=True,
+            )
 
             def _on_group_progress(current: int, total: int, message: str) -> None:
                 if self._is_stopped():
                     return
-                safe_total = max(1, int(total))
-                pct = 78 + int((int(current) / safe_total) * 17)
-                pct = max(78, min(95, pct))
+                pct = self._compute_weighted_percent("copy", int(current), int(total), 83)
                 self.detail_progress.emit(2, int(current), int(total), str(message))
                 self.progress_update.emit(pct)
                 self.status_update.emit(str(message))
+                if not saw_reorg_info:
+                    _emit_stage(
+                        {
+                            "step": 2,
+                            "substage": "copy",
+                            "current": int(current),
+                            "total": int(total),
+                            "unit": "files",
+                            "percent": pct,
+                            "message": str(message),
+                            "faces_found": face_count,
+                            "rate": 0.0,
+                            "eta_seconds": None,
+                        },
+                        force=(total > 0 and int(current) >= int(total)),
+                    )
+
+            def _on_reorg_info(info: dict[str, Any]) -> None:
+                nonlocal saw_reorg_info
+                if self._is_stopped():
+                    return
+                saw_reorg_info = True
+                sub = str(info.get("substage", info.get("phase", "copy")))
+                cur = int(info.get("current", 0))
+                tot = int(info.get("total", 0))
+                pct = self._compute_weighted_percent(sub, cur, tot, 80)
+                payload = dict(info)
+                payload.setdefault("step", 2)
+                payload["substage"] = sub
+                payload["percent"] = pct
+                payload.setdefault("faces_found", face_count)
+                self.progress_update.emit(pct)
+                msg = str(payload.get("message", ""))
+                if msg:
+                    self.status_update.emit(msg)
+                _emit_stage(payload)
 
             persons_dict, processed_folder = _call_with_supported_kwargs(
                 reorganize_by_person,
@@ -322,28 +492,46 @@ class ProcessingThread(QThread):
                 similarity_threshold=self.similarity_threshold,
                 min_group_faces=self.min_group_faces,
                 progress_callback=_on_group_progress,
+                progress_info_callback=_on_reorg_info,
                 stop_event=self._stop_event,
             )
 
             if self._is_stopped():
-                shutil.rmtree(output_folder, ignore_errors=True)
+                # Keep checkpoint so user can still resume without re-running Step 1
                 self.finished_stopped.emit()
                 return
 
             person_count = len(persons_dict) if persons_dict else 0
             APP_LOGGER.info("Step 2 completed: %d person clusters", person_count)
-            self.progress_update.emit(95)
+            self.progress_update.emit(99)
 
-            # Step 3: Cleanup filenames & intermediate output
+            # Step 3: Cleanup filenames & remove intermediate folder ONLY after clean completion
             self.status_update.emit("Finalizing organized folders...")
-            self.detail_progress.emit(3, 0, 0, "Cleaning filenames & removing temporary files...")
-            self.progress_update.emit(97)
+            self.detail_progress.emit(3, 0, 0, "Cleaning filenames & finalizing...")
+            self.progress_update.emit(99)
+            _emit_stage(
+                {
+                    "step": 3,
+                    "substage": "finalize",
+                    "current": 99,
+                    "total": 100,
+                    "unit": "percent",
+                    "percent": 99,
+                    "message": "Cleaning filenames & finalizing...",
+                    "faces_found": face_count,
+                    "persons_found": person_count,
+                    "rate": 0.0,
+                    "eta_seconds": None,
+                },
+                force=True,
+            )
 
             if processed_folder and os.path.exists(processed_folder):
                 clean_filenames(processed_folder)
 
             if os.path.exists(output_folder):
                 try:
+                    remove_checkpoint_files(output_folder)
                     shutil.rmtree(output_folder)
                 except OSError as exc:
                     APP_LOGGER.warning("Could not remove intermediate folder %s: %s", output_folder, exc)
@@ -370,8 +558,7 @@ class ProcessingThread(QThread):
 
         except Exception as exc:
             if self._is_stopped():
-                shutil.rmtree(output_folder, ignore_errors=True)
-                APP_LOGGER.info("Processing stopped by user")
+                APP_LOGGER.info("Processing stopped by user (checkpoint preserved)")
                 self.finished_stopped.emit()
                 return
             error_msg = str(exc) or exc.__class__.__name__
@@ -384,16 +571,25 @@ class RepEmbeddingWorker(QThread):
 
     embeddings_ready = pyqtSignal(str, dict)  # processed_folder, embeddings_map
 
-    def __init__(self, processed_folder: str, *, prefer_gpu: bool = True, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        processed_folder: str,
+        *,
+        prefer_gpu: bool = True,
+        model_name: str = "buffalo_l",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.processed_folder = processed_folder
         self.prefer_gpu = bool(prefer_gpu)
+        self.model_name = str(model_name or "buffalo_l")
 
     def run(self) -> None:
         try:
             embeddings = compute_rep_embeddings_from_folder(
                 self.processed_folder,
                 prefer_gpu=self.prefer_gpu,
+                model_name=self.model_name,
             )
             if embeddings:
                 self.embeddings_ready.emit(self.processed_folder, embeddings)
@@ -417,6 +613,11 @@ class MainView(QWidget):
     diagnostics_requested = pyqtSignal(dict)
     merge_requested = pyqtSignal(str, str, str, str)  # src_name, src_path, tgt_name, tgt_path
     suggested_merge_requested = pyqtSignal(str, str, str, str, float, object)
+    merge_threshold_changed = pyqtSignal(int)
+    checkpoint_changed = pyqtSignal(object)
+
+    INITIAL_CARDS_LIMIT = 120
+    CARD_PAGE_SIZE = 80
 
     FILTER_TITLES = {
         "all": "All People",
@@ -436,9 +637,11 @@ class MainView(QWidget):
         self.last_scan_summary: dict[str, Any] = {}
         self.last_face_count: int = 0
         self.last_error_msg: str = ""
+        self._suppress_merge_slider = False
 
         self.all_folders: list[tuple[str, str, int]] = []
         self.visible_cards: list[PersonCard] = []
+        self._pending_cards: list[tuple[str, str, int]] = []
         self.rep_embeddings: dict[str, Any] = {}
         self.merge_suggestions: list[dict[str, Any]] = []
         self.dismissed_merge_pairs: set[tuple[str, str]] = set()
@@ -492,13 +695,38 @@ class MainView(QWidget):
         self.results_count = QLabel("")
         self.results_count.setFont(ui_font(13))
         self.results_count.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        self.results_count.setAcceptDrops(False)
         gallery_header.addWidget(self.results_count)
 
         gallery_header.addStretch()
 
+        # Live merge-suggestion threshold slider (50% - 98%)
+        merge_slider_lbl = QLabel("Merge >=")
+        merge_slider_lbl.setFont(ui_font(12, QFont.Weight.Medium))
+        merge_slider_lbl.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        merge_slider_lbl.setAcceptDrops(False)
+        gallery_header.addWidget(merge_slider_lbl)
+
+        self.merge_threshold_slider = QSlider(Qt.Orientation.Horizontal)
+        self.merge_threshold_slider.setRange(50, 98)
+        self.merge_threshold_slider.setSingleStep(1)
+        self.merge_threshold_slider.setPageStep(5)
+        self.merge_threshold_slider.setValue(int(self.settings.get("merge_suggestion_threshold", 80)))
+        self.merge_threshold_slider.setFixedWidth(96)
+        self.merge_threshold_slider.setAcceptDrops(False)
+        self.merge_threshold_slider.setToolTip("Adjust minimum representative similarity % for merge suggestions")
+        self.merge_threshold_slider.valueChanged.connect(self._on_gallery_merge_slider_changed)
+        gallery_header.addWidget(self.merge_threshold_slider)
+
+        self.merge_threshold_pill = QLabel(f"{int(self.settings.get('merge_suggestion_threshold', 80))}%")
+        self.merge_threshold_pill.setObjectName("SettingsValuePill")
+        self.merge_threshold_pill.setAcceptDrops(False)
+        gallery_header.addWidget(self.merge_threshold_pill)
+
         self.gallery_hint = QLabel("Click to open • Drag card onto another to merge • Hover to rename")
         self.gallery_hint.setFont(ui_font(12))
         self.gallery_hint.setStyleSheet(f"color: {COLORS['text_muted']};")
+        self.gallery_hint.setAcceptDrops(False)
         gallery_header.addWidget(self.gallery_hint)
 
         ws_layout.addLayout(gallery_header)
@@ -517,6 +745,7 @@ class MainView(QWidget):
         self.results_layout = FlowLayout(self.results_widget, margin=2, spacing=16)
 
         self.scroll_area.setWidget(self.results_widget)
+        self.scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
         ws_layout.addWidget(self.scroll_area, stretch=1)
 
         root.addWidget(self.workspace_container, stretch=1)
@@ -524,18 +753,74 @@ class MainView(QWidget):
         self._show_placeholder("Select a folder and click Start Organizing to group your photos by person.")
 
     # ------------------------------------------------------------------
-    # Settings & Folder Selection
+    # Settings, Checkpoint & Folder Selection
     # ------------------------------------------------------------------
+
+    def _current_settings_hash(self) -> str:
+        return compute_settings_hash(
+            model_name=str(self.settings.get("model_name", "buffalo_l")),
+            det_size=(640, 640),
+            recursive=bool(self.settings.get("recursive", True)),
+            min_face_size=50,
+            min_confidence=0.7,
+            min_face_ratio=0.005,
+            foreground_ratio_threshold=0.05,
+            blur_threshold=50,
+        )
+
+    def check_resume_state(self) -> dict[str, Any] | None:
+        """Inspect whether an incomplete compatible checkpoint exists for ``selected_folder``."""
+        info: dict[str, Any] | None = None
+        if self.selected_folder:
+            output_folder = os.path.join(self.selected_folder, "face_detection_output")
+            try:
+                info = inspect_checkpoint(output_folder, settings_hash=self._current_settings_hash())
+            except Exception as exc:
+                APP_LOGGER.debug("Checkpoint inspection failed for %s: %s", output_folder, exc)
+                info = None
+        self.checkpoint_changed.emit(info)
+        return info
+
+    def _on_gallery_merge_slider_changed(self, value: int) -> None:
+        val = max(50, min(98, int(value)))
+        self.merge_threshold_pill.setText(f"{val}%")
+        self.settings["merge_suggestion_threshold"] = val
+        if not self._suppress_merge_slider:
+            self.merge_threshold_changed.emit(val)
+        if self.all_folders:
+            self._render_filtered_cards()
 
     def update_settings(self, new_settings: dict[str, Any]) -> None:
         prev_recursive = self.settings.get("recursive", True)
+        prev_merge = int(self.settings.get("merge_suggestion_threshold", 80))
+        prev_model = str(self.settings.get("model_name", "buffalo_l"))
         self.settings.update(new_settings)
+        new_merge = max(50, min(98, int(round(float(self.settings.get("merge_suggestion_threshold", 80))))))
+        self.settings["merge_suggestion_threshold"] = new_merge
+        new_model = str(self.settings.get("model_name") or "buffalo_l")
+        self.settings["model_name"] = new_model
+
+        if self.merge_threshold_slider.value() != new_merge:
+            self._suppress_merge_slider = True
+            try:
+                self.merge_threshold_slider.setValue(new_merge)
+                self.merge_threshold_pill.setText(f"{new_merge}%")
+            finally:
+                self._suppress_merge_slider = False
+        elif prev_merge != new_merge:
+            self.merge_threshold_pill.setText(f"{new_merge}%")
+
         min_group = int(self.settings.get("min_group_faces", 3))
         self.kpi_strip.set_min_group_faces(min_group)
         self.counts_updated.emit(self._compute_filter_counts())
 
+        if prev_merge != new_merge and self.all_folders:
+            self._render_filtered_cards()
+
         if self.selected_folder and prev_recursive != self.settings.get("recursive", True):
             self._start_async_scan(self.selected_folder)
+        elif self.selected_folder and prev_model != new_model:
+            self.check_resume_state()
 
     def browse_folder(self) -> None:
         start_dir = self.selected_folder or ""
@@ -593,13 +878,27 @@ class MainView(QWidget):
         min_group = int(self.settings.get("min_group_faces", 3))
         self.kpi_strip.set_scan_metrics(summary, min_group_faces=min_group)
         self.scan_updated.emit(folder_path, summary)
+        ckpt = self.check_resume_state()
 
         total = int(summary.get("total_images", 0))
         if not self.all_folders:
             if total > 0:
-                self._show_placeholder(
-                    f"Ready to organize {total:,} photos — click Start Organizing in the top bar."
-                )
+                if (
+                    ckpt
+                    and ckpt.get("compatible")
+                    and not ckpt.get("completed")
+                    and int(ckpt.get("processed_count", 0)) > 0
+                ):
+                    cached = int(ckpt.get("processed_count", 0))
+                    faces_cached = int(ckpt.get("face_count", 0))
+                    self._show_placeholder(
+                        f"Paused run found: {cached:,} / {total:,} photos cached ({faces_cached:,} faces) — "
+                        "click Resume Organizing to continue, or Start Fresh."
+                    )
+                else:
+                    self._show_placeholder(
+                        f"Ready to organize {total:,} photos — click Start Organizing in the top bar."
+                    )
             else:
                 self._show_placeholder(
                     "No supported photos found in this folder (check Subfolder setting or select another folder)."
@@ -620,12 +919,13 @@ class MainView(QWidget):
         """Count images in a single organized person/group folder (excluding representative face)."""
         count = 0
         try:
-            for fname in os.listdir(folder_path):
-                if "_representative_face" in fname:
-                    continue
-                full = os.path.join(folder_path, fname)
-                if os.path.isfile(full) and Path(fname).suffix.lower() in IMAGE_EXTENSIONS:
-                    count += 1
+            with os.scandir(folder_path) as it:
+                for entry in it:
+                    fname = entry.name
+                    if "_representative_face" in fname:
+                        continue
+                    if os.path.splitext(fname)[1].lower() in IMAGE_EXTENSIONS and entry.is_file():
+                        count += 1
         except OSError:
             pass
         return count
@@ -634,7 +934,7 @@ class MainView(QWidget):
     # Processing Lifecycle
     # ------------------------------------------------------------------
 
-    def start_processing(self) -> None:
+    def start_processing(self, *, force_fresh: bool = False) -> None:
         if not self.selected_folder:
             return
         if not PROCESSING_AVAILABLE:
@@ -655,7 +955,17 @@ class MainView(QWidget):
             QMessageBox.warning(self, "No Photos Found", "No supported photos were found in the selected folder.")
             return
 
-        # Clear previous organized output cleanly before starting a fresh run
+        if force_fresh:
+            temp_out = os.path.join(self.selected_folder, "face_detection_output")
+            try:
+                remove_checkpoint_files(temp_out)
+                if os.path.exists(temp_out):
+                    shutil.rmtree(temp_out, ignore_errors=True)
+            except OSError as exc:
+                APP_LOGGER.warning("Could not remove checkpoint folder %s: %s", temp_out, exc)
+            self.checkpoint_changed.emit(None)
+
+        # Clear previous organized output cleanly before starting a run
         output_folder = os.path.join(self.selected_folder, "all_images_processed")
         if os.path.exists(output_folder):
             try:
@@ -679,11 +989,14 @@ class MainView(QWidget):
             recursive=bool(self.settings.get("recursive", True)),
             min_group_faces=int(self.settings.get("min_group_faces", 3)),
             prefer_gpu=bool(self.settings.get("prefer_gpu", True)),
+            model_name=str(self.settings.get("model_name", "buffalo_l")),
+            resume=not force_fresh,
             parent=self,
         )
         thread.status_update.connect(self.on_status_update)
         thread.progress_update.connect(self.on_progress_update)
         thread.detail_progress.connect(self.on_detail_progress)
+        thread.stage_progress.connect(self.on_stage_progress)
         thread.results_summary.connect(self.on_results_summary)
         thread.finished_success.connect(self.on_processing_success)
         thread.finished_error.connect(self.on_processing_error)
@@ -694,7 +1007,7 @@ class MainView(QWidget):
     def stop_processing(self) -> None:
         if self.processing_thread and self.processing_thread.isRunning():
             self.processing_thread.request_stop()
-            self.progress_strip.update_progress(1, 0, 0, "Stopping gracefully...", 0)
+            self.progress_strip.message_label.setText("Stopping gracefully (saving checkpoint)...")
 
     def on_status_update(self, message: str) -> None:
         self.progress_strip.message_label.setText(message)
@@ -706,12 +1019,23 @@ class MainView(QWidget):
         pct = self.progress_strip.progress_bar.value()
         self.progress_strip.update_progress(step, current, total, message, pct)
 
+    def on_stage_progress(self, info: dict[str, Any]) -> None:
+        self.progress_strip.update_stage_progress(info)
+        faces_found = info.get("faces_found")
+        if faces_found is not None and int(faces_found) > 0:
+            self.last_face_count = int(faces_found)
+            self.kpi_strip.faces_card.set_data(f"{int(faces_found):,}", "Detected & embedded")
+        persons_found = info.get("persons_found")
+        if persons_found is not None and int(persons_found) > 0:
+            self.kpi_strip.people_card.set_data(f"{int(persons_found):,}", "Identified clusters")
+
     def on_results_summary(self, summary: dict[str, Any]) -> None:
         self.last_face_count = int(summary.get("face_count", 0))
 
     def on_processing_success(self, processed_folder: str, person_count: int) -> None:
         self.processing_state_changed.emit(False)
         self.processed_folder = processed_folder or None
+        self.check_resume_state()
 
         if self.processed_folder and os.path.exists(self.processed_folder):
             self.output_ready_changed.emit(True)
@@ -728,6 +1052,7 @@ class MainView(QWidget):
         self.processing_state_changed.emit(False)
         self.last_error_msg = error_msg
         self.progress_strip.set_error(error_msg)
+        self.check_resume_state()
         show_error_with_diagnostics(
             self,
             "Organization Failed",
@@ -741,11 +1066,26 @@ class MainView(QWidget):
 
     def on_processing_stopped(self) -> None:
         self.processing_state_changed.emit(False)
-        self.progress_strip.set_stopped("Organization stopped by user")
+        ckpt = self.check_resume_state()
         total = int(self.last_scan_summary.get("total_images", 0))
-        self._show_placeholder(
-            f"Stopped. Ready to organize {total:,} photos whenever you want to run again."
-        )
+        if (
+            ckpt
+            and ckpt.get("compatible")
+            and not ckpt.get("completed")
+            and int(ckpt.get("processed_count", 0)) > 0
+        ):
+            cached = int(ckpt.get("processed_count", 0))
+            self.progress_strip.set_stopped(
+                f"Paused at {cached:,} / {total:,} photos — click Resume Organizing to continue"
+            )
+            self._show_placeholder(
+                f"Paused with {cached:,} / {total:,} photos saved. Click Resume Organizing to continue, or Start Fresh."
+            )
+        else:
+            self.progress_strip.set_stopped("Organization stopped by user")
+            self._show_placeholder(
+                f"Stopped. Ready to organize {total:,} photos whenever you want to run again."
+            )
 
     def _emit_diagnostics_request(self) -> None:
         self.diagnostics_requested.emit(
@@ -762,6 +1102,7 @@ class MainView(QWidget):
 
     def clear_results(self) -> None:
         self.visible_cards = []
+        self._pending_cards = []
         while self.results_layout.count():
             item = self.results_layout.takeAt(0)
             widget = item.widget()
@@ -808,15 +1149,16 @@ class MainView(QWidget):
 
         folders: list[tuple[str, str, int]] = []
         try:
-            for item in os.listdir(processed_folder):
-                folder_path = os.path.join(processed_folder, item)
-                if not os.path.isdir(folder_path):
-                    continue
-                if item in ("face_detection_output", "__pycache__") or item.startswith("."):
-                    continue
-                image_count = self.count_folder_images(folder_path)
-                if image_count > 0:
-                    folders.append((item, folder_path, image_count))
+            with os.scandir(processed_folder) as it:
+                for entry in it:
+                    item = entry.name
+                    if item in ("face_detection_output", "__pycache__") or item.startswith("."):
+                        continue
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    image_count = self.count_folder_images(entry.path)
+                    if image_count > 0:
+                        folders.append((item, entry.path, image_count))
         except OSError as exc:
             APP_LOGGER.warning("Failed listing processed folder %s: %s", processed_folder, exc)
 
@@ -836,9 +1178,11 @@ class MainView(QWidget):
             unique_names: set[str] = set()
             for _, fpath, _ in folders:
                 try:
-                    for fname in os.listdir(fpath):
-                        if "_representative_face" not in fname and Path(fname).suffix.lower() in IMAGE_EXTENSIONS:
-                            unique_names.add(fname)
+                    with os.scandir(fpath) as fit:
+                        for fentry in fit:
+                            fname = fentry.name
+                            if "_representative_face" not in fname and os.path.splitext(fname)[1].lower() in IMAGE_EXTENSIONS:
+                                unique_names.add(fname)
                 except OSError:
                     pass
             total_photos = len(unique_names)
@@ -884,7 +1228,13 @@ class MainView(QWidget):
         if self.rep_embedding_worker is not None and self.rep_embedding_worker.isRunning():
             return
         prefer_gpu = bool(self.settings.get("prefer_gpu", True))
-        worker = RepEmbeddingWorker(processed_folder, prefer_gpu=prefer_gpu, parent=self)
+        model_name = str(self.settings.get("model_name", "buffalo_l"))
+        worker = RepEmbeddingWorker(
+            processed_folder,
+            prefer_gpu=prefer_gpu,
+            model_name=model_name,
+            parent=self,
+        )
         worker.embeddings_ready.connect(self._on_rep_embeddings_ready)
         self.rep_embedding_worker = worker
         worker.start()
@@ -964,9 +1314,10 @@ class MainView(QWidget):
 
         folder_lookup = {name: (fpath, cnt) for name, fpath, cnt in filtered}
         visible_counts = {name: cnt for name, _, cnt in filtered}
+        merge_threshold = float(self.settings.get("merge_suggestion_threshold", 80))
         suggestions = compute_merge_suggestions(
             self.rep_embeddings,
-            min_similarity_pct=80.0,
+            min_similarity_pct=merge_threshold,
             folder_counts=visible_counts,
             dismissed_pairs=self.dismissed_merge_pairs,
         )
@@ -998,9 +1349,15 @@ class MainView(QWidget):
             paired_names.add(left_name)
             paired_names.add(right_name)
 
-        for folder_name, folder_path, image_count in filtered:
-            if folder_name in paired_names:
-                continue
+        unpaired = [
+            (folder_name, folder_path, image_count)
+            for folder_name, folder_path, image_count in filtered
+            if folder_name not in paired_names
+        ]
+        initial_batch = unpaired[: self.INITIAL_CARDS_LIMIT]
+        self._pending_cards = unpaired[self.INITIAL_CARDS_LIMIT :]
+
+        for folder_name, folder_path, image_count in initial_batch:
             card = self._make_person_card(folder_name, folder_path, image_count)
             self.results_layout.addWidget(card)
 
@@ -1008,6 +1365,27 @@ class MainView(QWidget):
         self.results_widget.adjustSize()
         self.results_widget.updateGeometry()
         QTimer.singleShot(0, self._update_layout)
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        if not self._pending_cards:
+            return
+        sb = self.scroll_area.verticalScrollBar()
+        if sb.maximum() <= 0 or value >= sb.maximum() - 400:
+            self._maybe_load_more_cards()
+
+    def _maybe_load_more_cards(self) -> int:
+        if not self._pending_cards:
+            return 0
+        batch = self._pending_cards[: self.CARD_PAGE_SIZE]
+        self._pending_cards = self._pending_cards[self.CARD_PAGE_SIZE :]
+        for folder_name, folder_path, image_count in batch:
+            card = self._make_person_card(folder_name, folder_path, image_count)
+            self.results_layout.addWidget(card)
+        self.results_layout.invalidate()
+        self.results_widget.adjustSize()
+        self.results_widget.updateGeometry()
+        self._update_layout()
+        return len(batch)
 
     def _on_card_rename_requested(self, folder_name: str, folder_path: str) -> None:
         if folder_name == "all_group_photos":
@@ -1075,6 +1453,11 @@ class SortMomentsApp(QMainWindow):
         self._init_ui()
         self._apply_initial_settings()
         self._check_dependencies()
+        self._attention_timer = QTimer(self)
+        self._attention_timer.setSingleShot(True)
+        self._attention_timer.setInterval(1200)
+        self._attention_timer.timeout.connect(self.sidebar.trigger_model_badge_attention)
+        self._attention_timer.start()
         if is_running_as_admin():
             APP_LOGGER.warning(
                 "Running with Administrator privileges — Windows UIPI blocks Explorer drag-and-drop into elevated apps."
@@ -1132,30 +1515,25 @@ class SortMomentsApp(QMainWindow):
         if os.path.exists(all_images_processed_path):
             shutil.rmtree(all_images_processed_path, ignore_errors=True)
 
-        last_folder = self.load_last_used_folder()
-        if last_folder and os.path.exists(last_folder):
-            temp_out = os.path.join(last_folder, "face_detection_output")
-            if os.path.exists(temp_out):
-                shutil.rmtree(temp_out, ignore_errors=True)
-
     def cleanup_temp_folders_on_close(self) -> None:
         all_images_processed_path = os.path.join(self.app_directory, "all_images_processed")
         if os.path.exists(all_images_processed_path):
             shutil.rmtree(all_images_processed_path, ignore_errors=True)
 
-        if hasattr(self, "main_view") and self.main_view.selected_folder:
-            temp_out = os.path.join(self.main_view.selected_folder, "face_detection_output")
-            if os.path.exists(temp_out):
-                shutil.rmtree(temp_out, ignore_errors=True)
-
     def closeEvent(self, event) -> None:
-        if hasattr(self, "main_view") and self.main_view.processing_thread:
-            if self.main_view.processing_thread.isRunning():
+        if hasattr(self, "_attention_timer") and self._attention_timer is not None:
+            self._attention_timer.stop()
+        if hasattr(self, "sidebar") and hasattr(self.sidebar, "stop_animations"):
+            self.sidebar.stop_animations()
+        if hasattr(self, "main_view"):
+            if self.main_view.scan_worker and self.main_view.scan_worker.isRunning():
+                self.main_view.scan_worker.cancel()
+                self.main_view.scan_worker.wait(5000)
+            if self.main_view.processing_thread and self.main_view.processing_thread.isRunning():
                 self.main_view.processing_thread.request_stop()
-                self.main_view.processing_thread.wait(2000)
-        if hasattr(self, "main_view") and self.main_view.rep_embedding_worker:
-            if self.main_view.rep_embedding_worker.isRunning():
-                self.main_view.rep_embedding_worker.wait(1000)
+                self.main_view.processing_thread.wait(5000)
+            if self.main_view.rep_embedding_worker and self.main_view.rep_embedding_worker.isRunning():
+                self.main_view.rep_embedding_worker.wait(15000)
         self.cleanup_temp_folders_on_close()
         event.accept()
 
@@ -1178,6 +1556,7 @@ class SortMomentsApp(QMainWindow):
         self.sidebar.filter_selected.connect(self.apply_sidebar_filter)
         self.sidebar.settings_clicked.connect(self.show_settings)
         self.sidebar.diagnostics_clicked.connect(lambda: self.show_diagnostics())
+        self.sidebar.model_switch_clicked.connect(self.open_model_switcher)
         root_row.addWidget(self.sidebar)
 
         # Right Column: Top Bar + Stacked Views
@@ -1213,6 +1592,7 @@ class SortMomentsApp(QMainWindow):
         self.top_bar.search_changed.connect(self.apply_search_filter)
         self.top_bar.open_output_clicked.connect(self.main_view.open_output_folder)
         self.top_bar.start_clicked.connect(self._on_start_requested)
+        self.top_bar.start_fresh_clicked.connect(self._on_start_fresh_requested)
         self.top_bar.stop_clicked.connect(self._on_stop_requested)
 
         self.main_view.folder_selected.connect(self.show_folder)
@@ -1224,12 +1604,15 @@ class SortMomentsApp(QMainWindow):
         self.main_view.diagnostics_requested.connect(self.show_diagnostics)
         self.main_view.merge_requested.connect(self.handle_merge_request)
         self.main_view.suggested_merge_requested.connect(self.handle_merge_request)
+        self.main_view.merge_threshold_changed.connect(self._on_gallery_merge_threshold_changed)
+        self.main_view.checkpoint_changed.connect(self._on_checkpoint_changed)
 
         self.folder_view.back_clicked.connect(self.show_main)
         self.folder_view.folder_renamed.connect(self.on_folder_renamed)
 
         self.settings_view.back_clicked.connect(self.show_main)
         self.settings_view.settings_changed.connect(self._on_settings_changed)
+        self.settings_view.model_switch_requested.connect(self.open_model_switcher)
 
     def _apply_initial_settings(self) -> None:
         saved_settings = dict(DEFAULT_SETTINGS)
@@ -1237,11 +1620,15 @@ class SortMomentsApp(QMainWindow):
             saved_settings.update(self._config_data["settings"])
         self.settings_view.set_settings(saved_settings)
         self.main_view.update_settings(saved_settings)
-        self._refresh_hardware_pill(bool(saved_settings.get("prefer_gpu", True)))
+        self._refresh_hardware_pill(
+            bool(saved_settings.get("prefer_gpu", True)),
+            model_name=str(saved_settings.get("model_name", "buffalo_l")),
+        )
 
-    def _refresh_hardware_pill(self, prefer_gpu: bool) -> None:
+    def _refresh_hardware_pill(self, prefer_gpu: bool, model_name: str | None = None) -> None:
         label, is_gpu = detect_hardware_status(prefer_gpu=prefer_gpu)
-        self.sidebar.update_hardware_status(label, is_gpu=is_gpu, model_name="buffalo_l")
+        active_model = str(model_name or self.main_view.settings.get("model_name", "buffalo_l"))
+        self.sidebar.update_hardware_status(label, is_gpu=is_gpu, model_name=active_model)
 
     def _check_dependencies(self) -> None:
         if not PROCESSING_AVAILABLE:
@@ -1263,7 +1650,22 @@ class SortMomentsApp(QMainWindow):
     def _on_input_folder_changed(self, folder_path: str) -> None:
         self.save_last_used_folder(folder_path)
         self.top_bar.set_folder_display(folder_path, "Scanning...")
+        self.top_bar.set_resume_available(0)
         self.top_bar.set_can_start(False)
+
+    def _on_checkpoint_changed(self, info: dict[str, Any] | None) -> None:
+        if (
+            info
+            and info.get("compatible")
+            and not info.get("completed")
+            and int(info.get("processed_count", 0)) > 0
+        ):
+            self.top_bar.set_resume_available(
+                int(info.get("processed_count", 0)),
+                int(info.get("total_images", 0)),
+            )
+        else:
+            self.top_bar.set_resume_available(0)
 
     def _on_scan_updated(self, folder_path: str, summary: dict[str, Any]) -> None:
         total = int(summary.get("total_images", 0))
@@ -1287,18 +1689,62 @@ class SortMomentsApp(QMainWindow):
         self.sidebar.update_counts(counts, min_group_faces=min_group)
 
     def _on_start_requested(self) -> None:
+        model_name = str(self.main_view.settings.get("model_name", "buffalo_l"))
+        if model_name != "buffalo_l" and not is_model_pack_installed(model_name):
+            if not self.open_model_switcher(preselect=model_name):
+                return
         self.show_main()
         self.main_view.start_processing()
+
+    def open_model_switcher(self, preselect: str | None = None) -> bool:
+        if self.main_view.processing_thread and self.main_view.processing_thread.isRunning():
+            QMessageBox.information(
+                self,
+                "Organization Running",
+                "Stop the current run before switching the AI face recognition model.",
+            )
+            return False
+
+        current = str(self.main_view.settings.get("model_name", "buffalo_l"))
+        dlg = ModelSwitcherDialog(current_model=current, parent=self)
+        if preselect and preselect != current:
+            dlg._select_model(preselect)
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return False
+
+        chosen = dlg.selected_model()
+        updated = dict(self.main_view.settings)
+        updated["model_name"] = chosen
+        self._config_data["settings"] = updated
+        self._save_config_data()
+        self.settings_view.set_settings(updated)
+        self.main_view.update_settings(updated)
+        self._refresh_hardware_pill(bool(updated.get("prefer_gpu", True)), model_name=chosen)
+        return True
+
+    def _on_start_fresh_requested(self) -> None:
+        self.show_main()
+        self.main_view.start_processing(force_fresh=True)
 
     def _on_stop_requested(self) -> None:
         self.top_bar.set_stopping()
         self.main_view.stop_processing()
 
+    def _on_gallery_merge_threshold_changed(self, threshold_pct: int) -> None:
+        settings_copy = dict(self.main_view.settings)
+        settings_copy["merge_suggestion_threshold"] = int(threshold_pct)
+        self._config_data["settings"] = settings_copy
+        self._save_config_data()
+        self.settings_view.set_settings(settings_copy)
+
     def _on_settings_changed(self, new_settings: dict[str, Any]) -> None:
         self._config_data["settings"] = dict(new_settings)
         self._save_config_data()
         self.main_view.update_settings(new_settings)
-        self._refresh_hardware_pill(bool(new_settings.get("prefer_gpu", True)))
+        self._refresh_hardware_pill(
+            bool(new_settings.get("prefer_gpu", True)),
+            model_name=str(new_settings.get("model_name", "buffalo_l")),
+        )
 
     def apply_sidebar_filter(self, filter_key: str) -> None:
         if self.stack.currentWidget() is not self.main_view:

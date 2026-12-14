@@ -13,6 +13,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import urllib.parse
 import webbrowser
 import zipfile
@@ -20,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFont, QKeyEvent, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -33,6 +34,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -1083,3 +1085,344 @@ def show_error_with_diagnostics(
     if box.clickedButton() == diag_btn:
         dlg = DiagnosticsDialog(extra_summary=extra_summary, parent=parent)
         dlg.exec()
+
+
+# ---------------------------------------------------------------------------
+# AI Model Switcher & Selective On-Demand Downloader
+# ---------------------------------------------------------------------------
+
+try:
+    from sortmoments.model_packs import (
+        MODEL_PACKS,
+        SUPPORTED_MODEL_NAMES,
+        download_model_pack,
+        is_model_pack_installed,
+    )
+except ImportError:
+    SUPPORTED_MODEL_NAMES = ("buffalo_l", "antelopev2")  # type: ignore[assignment]
+    MODEL_PACKS = {  # type: ignore[assignment]
+        "buffalo_l": {
+            "name": "buffalo_l",
+            "display_name": "buffalo_l",
+            "subtitle": "Fast & Balanced (ResNet50) • Bundled Offline",
+            "description": "Default lightweight backbone bundled offline (~182 MB).",
+            "download_size_mb": 182,
+            "bundled": True,
+        },
+        "antelopev2": {
+            "name": "antelopev2",
+            "display_name": "antelopev2",
+            "subtitle": "Higher Accuracy (ResNet100) • ~236 MB Download",
+            "description": "Stronger glintr100 ResNet100 recognition backbone.",
+            "download_size_mb": 236,
+            "bundled": False,
+        },
+    }
+
+    def is_model_pack_installed(model_name: str = "buffalo_l", **_kwargs: Any) -> bool:  # type: ignore[misc]
+        return model_name == "buffalo_l"
+
+    def download_model_pack(*_args: Any, **_kwargs: Any) -> Path:  # type: ignore[misc]
+        raise RuntimeError("Model download backend unavailable")
+
+
+class ModelDownloadWorker(QThread):
+    """Background worker downloading required ONNX weights for a model pack."""
+
+    progress = pyqtSignal(float, float, str)  # done_mb, total_mb, message
+    finished_ok = pyqtSignal(str, str)  # model_name, dest_dir
+    finished_error = pyqtSignal(str)
+    finished_cancelled = pyqtSignal()
+
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        target_root: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.model_name = str(model_name)
+        self.target_root = target_root
+        self._stop_event = threading.Event()
+
+    def request_cancel(self) -> None:
+        self._stop_event.set()
+
+    def run(self) -> None:
+        try:
+            def _on_prog(done_bytes: int, total_bytes: int, message: str) -> None:
+                done_mb = float(done_bytes) / (1024.0 * 1024.0)
+                total_mb = float(total_bytes) / (1024.0 * 1024.0) if total_bytes > 0 else 0.0
+                self.progress.emit(done_mb, total_mb, str(message))
+
+            dest = download_model_pack(
+                self.model_name,
+                target_root=self.target_root,
+                progress_callback=_on_prog,
+                stop_event=self._stop_event,
+            )
+            if self._stop_event.is_set():
+                self.finished_cancelled.emit()
+                return
+            self.finished_ok.emit(self.model_name, str(dest))
+        except InterruptedError:
+            self.finished_cancelled.emit()
+        except Exception as exc:
+            if self._stop_event.is_set():
+                self.finished_cancelled.emit()
+                return
+            self.finished_error.emit(str(exc) or exc.__class__.__name__)
+
+
+class ModelSwitcherDialog(QDialog):
+    """Modal picker allowing users to switch between ``buffalo_l`` and ``antelopev2``."""
+
+    def __init__(
+        self,
+        current_model: str = "buffalo_l",
+        *,
+        target_root: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("AI Face Recognition Backend")
+        self.setModal(True)
+        self.resize(520, 410)
+        self.setAcceptDrops(False)
+
+        self._current_model = current_model if current_model in MODEL_PACKS else "buffalo_l"
+        self._selected_model = self._current_model
+        self._target_root = target_root
+        self._worker: ModelDownloadWorker | None = None
+        self._is_downloading = False
+        self._card_widgets: dict[str, tuple[QFrame, QLabel]] = {}
+
+        self._init_ui()
+        self._select_model(self._selected_model)
+
+    def _init_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("Choose AI Face Model")
+        title.setFont(ui_font(17, QFont.Weight.Bold))
+        layout.addWidget(title)
+
+        sub = QLabel(
+            "Default buffalo_l stays bundled offline (~360 MB app). "
+            "You can download antelopev2 (~236 MB) once on demand for higher accuracy — "
+            "switching backends starts a fresh face cache automatically."
+        )
+        sub.setFont(ui_font(12))
+        sub.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+        for model_key in SUPPORTED_MODEL_NAMES:
+            spec = MODEL_PACKS[model_key]
+            card, status_pill = self._build_pack_card(model_key, spec)
+            self._card_widgets[model_key] = (card, status_pill)
+            layout.addWidget(card)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setObjectName("WorkspaceProgressBar")
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setVisible(False)
+        layout.addWidget(self.progress_bar)
+
+        self.status_label = QLabel("")
+        self.status_label.setFont(ui_font(12))
+        self.status_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        self.status_label.setWordWrap(True)
+        self.status_label.setVisible(False)
+        layout.addWidget(self.status_label)
+
+        layout.addStretch()
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch()
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setProperty("variant", "secondary")
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.clicked.connect(self._on_cancel_clicked)
+        btn_row.addWidget(self.cancel_btn)
+
+        self.primary_btn = QPushButton("Switch Model")
+        self.primary_btn.setProperty("variant", "primary")
+        self.primary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.primary_btn.setDefault(True)
+        self.primary_btn.clicked.connect(self._on_primary_clicked)
+        btn_row.addWidget(self.primary_btn)
+
+        layout.addLayout(btn_row)
+
+    def _is_installed(self, model_key: str) -> bool:
+        return is_model_pack_installed(model_key, insightface_root=self._target_root)
+
+    def _build_pack_card(self, model_key: str, spec: dict[str, Any]) -> tuple[QFrame, QLabel]:
+        box = QFrame()
+        box.setObjectName("MergeCoverOption")
+        box.setProperty("selected", "false")
+        box.setCursor(Qt.CursorShape.PointingHandCursor)
+        box.setAcceptDrops(False)
+        box.mousePressEvent = lambda evt, k=model_key: (
+            self._select_model(k) if (evt.button() == Qt.MouseButton.LeftButton and not self._is_downloading) else None
+        )
+
+        col = QVBoxLayout(box)
+        col.setContentsMargins(14, 12, 14, 12)
+        col.setSpacing(5)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        name_lbl = QLabel(str(spec["display_name"]))
+        name_lbl.setFont(ui_font(14, QFont.Weight.Bold))
+        name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top.addWidget(name_lbl)
+
+        sub_lbl = QLabel(str(spec["subtitle"]))
+        sub_lbl.setFont(ui_font(12, QFont.Weight.Medium))
+        sub_lbl.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top.addWidget(sub_lbl, stretch=1)
+
+        status_pill = QLabel("")
+        status_pill.setObjectName("CoverPill")
+        status_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top.addWidget(status_pill)
+        col.addLayout(top)
+
+        desc_lbl = QLabel(str(spec["description"]))
+        desc_lbl.setFont(ui_font(12))
+        desc_lbl.setStyleSheet(f"color: {COLORS['text_muted']};")
+        desc_lbl.setWordWrap(True)
+        desc_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        col.addWidget(desc_lbl)
+
+        return box, status_pill
+
+    def _refresh_cards_and_cta(self) -> None:
+        for key, (card, pill) in self._card_widgets.items():
+            installed = self._is_installed(key)
+            is_sel = key == self._selected_model
+            is_cur = key == self._current_model
+            card.setProperty("selected", "true" if is_sel else "false")
+            if is_cur and installed:
+                pill.setText("Active")
+            elif installed:
+                pill.setText("Ready")
+            else:
+                size_mb = int(MODEL_PACKS[key].get("download_size_mb", 0))
+                pill.setText(f"Download ~{size_mb} MB")
+            card.style().unpolish(card)
+            card.style().polish(card)
+
+        if self._is_downloading:
+            self.primary_btn.setEnabled(False)
+            self.primary_btn.setText("Downloading...")
+            self.cancel_btn.setText("Cancel Download")
+            return
+
+        self.cancel_btn.setText("Cancel")
+        self.primary_btn.setEnabled(True)
+        if self._is_installed(self._selected_model):
+            if self._selected_model == self._current_model:
+                self.primary_btn.setText(f"Keep {self._selected_model}")
+            else:
+                self.primary_btn.setText(f"Switch to {self._selected_model}")
+        else:
+            size_mb = int(MODEL_PACKS[self._selected_model].get("download_size_mb", 0))
+            self.primary_btn.setText(f"Download & Switch (~{size_mb} MB)")
+
+    def _select_model(self, model_key: str) -> None:
+        if model_key in self._card_widgets:
+            self._selected_model = model_key
+        self._refresh_cards_and_cta()
+
+    def _on_primary_clicked(self) -> None:
+        if self._is_downloading:
+            return
+        if self._is_installed(self._selected_model):
+            self.accept()
+            return
+
+        self._is_downloading = True
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self.status_label.setText(f"Starting download for {self._selected_model}...")
+        self.status_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        self.status_label.setVisible(True)
+        self._refresh_cards_and_cta()
+
+        worker = ModelDownloadWorker(self._selected_model, target_root=self._target_root, parent=self)
+        worker.progress.connect(self._on_download_progress)
+        worker.finished_ok.connect(self._on_download_finished)
+        worker.finished_error.connect(self._on_download_error)
+        worker.finished_cancelled.connect(self._on_download_cancelled)
+        self._worker = worker
+        worker.start()
+
+    def _on_download_progress(self, done_mb: float, total_mb: float, message: str) -> None:
+        if total_mb > 0.0:
+            pct = max(0, min(100, int(round((done_mb / total_mb) * 100.0))))
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(pct)
+            self.status_label.setText(f"{message} ({pct}%)")
+        else:
+            self.progress_bar.setRange(0, 0)
+            self.status_label.setText(message)
+
+    def _on_download_finished(self, model_name: str, _dest_dir: str) -> None:
+        self._is_downloading = False
+        self._selected_model = model_name
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        self.status_label.setText(f"{model_name} downloaded and ready.")
+        self._refresh_cards_and_cta()
+        self.accept()
+
+    def _on_download_error(self, error_msg: str) -> None:
+        self._is_downloading = False
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setVisible(False)
+        self.status_label.setStyleSheet(f"color: {COLORS['danger']};")
+        self.status_label.setText(f"Download failed: {error_msg}")
+        self._refresh_cards_and_cta()
+
+    def _on_download_cancelled(self) -> None:
+        self._is_downloading = False
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setVisible(False)
+        self.status_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        self.status_label.setText("Download cancelled.")
+        self._refresh_cards_and_cta()
+
+    def _on_cancel_clicked(self) -> None:
+        if self._is_downloading:
+            self._stop_worker()
+            self._on_download_cancelled()
+            return
+        self.reject()
+
+    def _stop_worker(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_cancel()
+            self._worker.wait(5000)
+
+    def reject(self) -> None:
+        self._stop_worker()
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        self._stop_worker()
+        super().closeEvent(event)
+
+    def selected_model(self) -> str:
+        return self._selected_model

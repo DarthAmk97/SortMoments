@@ -119,8 +119,16 @@ def main():
     if args.bundle_models:
         models_path = get_insightface_models_path()
         if models_path:
-            print(f"Bundling InsightFace models from: {models_path}")
-            add_data.append((models_path, "insightface_models/models/buffalo_l"))
+            print(f"Bundling required InsightFace models from: {models_path}")
+            src_models = Path(models_path)
+            required_added = False
+            for req_onnx in ("det_10g.onnx", "w600k_r50.onnx"):
+                req_path = src_models / req_onnx
+                if req_path.is_file():
+                    add_data.append((str(req_path), "insightface_models/models/buffalo_l"))
+                    required_added = True
+            if not required_added:
+                add_data.append((models_path, "insightface_models/models/buffalo_l"))
         else:
             print("WARNING: InsightFace models not found. Models will download at first run.")
 
@@ -150,6 +158,11 @@ def main():
         "--hidden-import", "skimage",
         "--hidden-import", "skimage.transform",
         "--hidden-import", "onnx",
+        "--hidden-import", "sqlite3",
+        "--hidden-import", "sortmoments.fast_inference",
+        "--hidden-import", "sortmoments.checkpoint",
+        "--hidden-import", "sortmoments.clustering",
+        "--hidden-import", "sortmoments.model_packs",
         "--hidden-import", "tqdm",
         "--hidden-import", "requests",
     ]

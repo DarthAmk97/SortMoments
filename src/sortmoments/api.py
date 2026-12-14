@@ -34,13 +34,14 @@ class SortMomentsConfig:
     min_face_ratio: float = 0.005
     foreground_ratio_threshold: float = 0.05
     blur_threshold: float = 50
-    batch_size: int = 8
-    max_workers: int = 4
+    batch_size: int = 16
+    max_workers: Optional[int] = None
     similarity_threshold: float = 0.5
     prefer_gpu: bool = True
     model_name: str = "buffalo_l"
     det_size: tuple[int, int] = (640, 640)
     keep_intermediate: bool = False
+    resume: bool = False
     session_id: Optional[str] = None
     intermediate_folder_name: str = "face_detection_output"
     final_output_folder: Optional[str] = None
@@ -317,6 +318,7 @@ def detect_faces(
     embedding_model: Any = None,
     progress_callback: ProgressCallback | None = None,
     stop_event: threading.Event | None = None,
+    save_crops: bool = True,
 ) -> Mapping[str, Any]:
     """Detect faces and write face crops/embeddings.
 
@@ -347,6 +349,8 @@ def detect_faces(
         det_size=cfg.det_size,
         recursive=cfg.recursive,
         stop_event=stop_event,
+        save_crops=save_crops,
+        resume=cfg.resume,
     )
 
 
@@ -406,6 +410,7 @@ def organize_photos(
     input_path = Path(input_folder)
     intermediate_path = Path(work_folder) if work_folder is not None else _default_intermediate_folder(input_path, cfg)
 
+    save_crops = bool(cfg.keep_intermediate or grouping_model is not None)
     embeddings = detect_faces(
         input_path,
         intermediate_path,
@@ -414,6 +419,7 @@ def organize_photos(
         embedding_model=embedding_model,
         progress_callback=progress_callback,
         stop_event=stop_event,
+        save_crops=save_crops,
     )
 
     if stop_event is not None and stop_event.is_set():

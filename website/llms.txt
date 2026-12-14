@@ -1,6 +1,6 @@
 # Sort Moments
 
-> Free, open-source desktop application that organizes photo folders by face locally on Windows and macOS using InsightFace (`buffalo_l`). Zero cloud uploads, no account required, MIT licensed.
+> Free, open-source desktop application that organizes photo folders by face locally on Windows and macOS using InsightFace (`buffalo_l` and switchable `antelopev2`). Zero cloud uploads, no account required, MIT licensed.
 
 ## Primary Pages
 
@@ -17,4 +17,5 @@
 
 - Repository: https://github.com/DarthAmk97/SortMoments
 - Releases: https://github.com/DarthAmk97/SortMoments/releases
+- Latest Beta (v1.1 beta): https://github.com/DarthAmk97/SortMoments/releases/tag/v1.1-beta
 - Issue Tracker: https://github.com/DarthAmk97/SortMoments/issues
