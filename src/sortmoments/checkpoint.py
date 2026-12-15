@@ -194,6 +194,16 @@ class DetectionCheckpoint:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_faces_source ON faces(source_path)"
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS face_quality (
+                    source_path TEXT NOT NULL,
+                    face_index INTEGER NOT NULL,
+                    frontality REAL NOT NULL DEFAULT 1.0,
+                    PRIMARY KEY (source_path, face_index)
+                )
+                """
+            )
             self._conn.executemany(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 [
@@ -237,17 +247,25 @@ class DetectionCheckpoint:
         self,
         file_rows: Sequence[tuple[str, int, int, int, str]],
         face_rows: Sequence[tuple[str, int, float, float, float, float, float, float, float, bytes, str]],
+        face_quality_rows: Sequence[tuple[str, int, float]] = (),
     ) -> None:
         """Persist a batch of processed files and their detected faces atomically."""
-        if not file_rows and not face_rows:
+        if not file_rows and not face_rows and not face_quality_rows:
             return
         assert self._conn is not None
         with self._conn:
             if file_rows:
                 # If a modified file is being re-processed, clear any stale face rows first
                 paths_to_refresh = [(row[0],) for row in file_rows]
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS face_quality (source_path TEXT NOT NULL, face_index INTEGER NOT NULL, frontality REAL NOT NULL DEFAULT 1.0, PRIMARY KEY (source_path, face_index))"
+                )
                 self._conn.executemany(
                     "DELETE FROM faces WHERE source_path = ?",
+                    paths_to_refresh,
+                )
+                self._conn.executemany(
+                    "DELETE FROM face_quality WHERE source_path = ?",
                     paths_to_refresh,
                 )
                 self._conn.executemany(
@@ -267,6 +285,15 @@ class DetectionCheckpoint:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     face_rows,
+                )
+            if face_quality_rows:
+                self._conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO face_quality(
+                        source_path, face_index, frontality
+                    ) VALUES (?, ?, ?)
+                    """,
+                    face_quality_rows,
                 )
 
     def mark_completed(self) -> None:

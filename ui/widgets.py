@@ -456,7 +456,7 @@ class SidebarNavButton(QPushButton):
         self.style().unpolish(self)
         self.style().polish(self)
 
-        icon_color = COLORS["accent_hover"] if active else COLORS["text_secondary"]
+        icon_color = COLORS["accent_ink"] if active else COLORS["text_secondary"]
         self.icon_label.setPixmap(create_vector_pixmap(self.icon_kind, size=15, color=icon_color))
         self.text_label.setStyleSheet(
             f"color: {COLORS['text_primary'] if active else COLORS['text_secondary']};"
@@ -472,7 +472,7 @@ class SidebarNavButton(QPushButton):
 
 
 class SidebarWidget(QFrame):
-    """Fixed 228px workspace sidebar with brand, library filters, tools, and GPU pill."""
+    """Fixed 236px workspace sidebar with brand, library filters, tools, and GPU pill."""
 
     filter_selected = pyqtSignal(str)
     settings_clicked = pyqtSignal()
@@ -482,7 +482,7 @@ class SidebarWidget(QFrame):
     def __init__(self, version_text: str = "v1.1", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Sidebar")
-        self.setFixedWidth(228)
+        self.setFixedWidth(236)
         self.nav_buttons: dict[str, SidebarNavButton] = {}
         self._active_key = "all"
         self._current_model_name = "buffalo_l"
@@ -574,54 +574,6 @@ class SidebarWidget(QFrame):
         layout.addWidget(diag_btn)
         self.nav_buttons["diagnostics"] = diag_btn
 
-        layout.addSpacing(12)
-
-        tips_hdr = QLabel("QUICK TIPS")
-        tips_hdr.setObjectName("SidebarSectionLabel")
-        layout.addWidget(tips_hdr)
-
-        self.tips_card = QFrame()
-        self.tips_card.setObjectName("SidebarTipsCard")
-        tips_layout = QVBoxLayout(self.tips_card)
-        tips_layout.setContentsMargins(11, 10, 11, 10)
-        tips_layout.setSpacing(8)
-
-        tips = [
-            ("merge", "Merge people", "Drag a card onto another to combine"),
-            ("folder", "Drop anywhere", "Drop a folder or photo onto window"),
-            ("person", "Quick rename", "Hover a card or edit folder title"),
-            ("arrow_right", "Lightbox keys", "Use \u2190 / \u2192 arrows, Esc to close"),
-        ]
-        for icon_kind, tip_title, tip_desc in tips:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
-
-            icon_lbl = QLabel()
-            icon_lbl.setFixedSize(14, 14)
-            icon_lbl.setPixmap(create_vector_pixmap(icon_kind, size=13, color=COLORS["accent_hover"], stroke_width=1.5))
-            row.addWidget(icon_lbl, alignment=Qt.AlignmentFlag.AlignTop)
-
-            text_col = QVBoxLayout()
-            text_col.setContentsMargins(0, 0, 0, 0)
-            text_col.setSpacing(1)
-
-            t_lbl = QLabel(tip_title)
-            t_lbl.setFont(ui_font(11, QFont.Weight.DemiBold))
-            t_lbl.setStyleSheet(f"color: {COLORS['text_primary']};")
-            text_col.addWidget(t_lbl)
-
-            d_lbl = QLabel(tip_desc)
-            d_lbl.setFont(ui_font(10))
-            d_lbl.setStyleSheet(f"color: {COLORS['text_muted']};")
-            d_lbl.setWordWrap(True)
-            text_col.addWidget(d_lbl)
-
-            row.addLayout(text_col, stretch=1)
-            tips_layout.addLayout(row)
-
-        layout.addWidget(self.tips_card)
-
         layout.addStretch()
 
         # Hardware Status Pill pinned at bottom
@@ -672,29 +624,9 @@ class SidebarWidget(QFrame):
         self.model_badge.style().polish(self.model_badge)
 
     def trigger_model_badge_attention(self) -> None:
-        """Briefly pop and wiggle the bottom-left model badge to draw user attention."""
+        """Subtly highlight the bottom-left model badge without decorative shaking."""
         self.stop_animations()
         self._set_badge_pulse(True)
-        anim = QVariantAnimation(self)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setDuration(1100)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        def _on_tick(val: Any) -> None:
-            t = float(val)
-            dx = int(round(4.0 * math.sin(t * 6.0 * math.pi) * (1.0 - t)))
-            dy = int(round(-3.0 * math.sin(t * math.pi)))
-            self.model_badge.move(self._badge_rest_x + dx, self._badge_rest_y + dy)
-
-        def _on_done() -> None:
-            self.model_badge.move(self._badge_rest_x, self._badge_rest_y)
-            self._set_badge_pulse(False)
-
-        anim.valueChanged.connect(_on_tick)
-        anim.finished.connect(_on_done)
-        self._badge_anim = anim
-        anim.start()
 
     def stop_animations(self) -> None:
         if self._badge_anim is not None:
@@ -727,7 +659,7 @@ class SidebarWidget(QFrame):
             self.nav_buttons["group"].set_label(f"Group Photos ({min_group_faces}+)")
 
     def update_hardware_status(self, label: str, is_gpu: bool, model_name: str = "buffalo_l") -> None:
-        dot_color = COLORS["success"] if is_gpu else COLORS["text_secondary"]
+        dot_color = COLORS["success_hover"] if is_gpu else COLORS["text_secondary"]
         self.hw_dot_label.setPixmap(create_status_dot_pixmap(dot_color, diameter=8))
         self.hw_text_label.setText(label)
         self._current_model_name = str(model_name or "buffalo_l")
@@ -789,12 +721,12 @@ class TopUtilityBar(QFrame):
         pill_layout.addWidget(self.folder_path_label, stretch=1)
 
         self.summary_badge = QLabel("")
-        self.summary_badge.setObjectName("SourceBadge")
+        self.summary_badge.setObjectName("SourceSummaryText")
         self.summary_badge.setVisible(False)
         pill_layout.addWidget(self.summary_badge)
 
         self.change_btn = QPushButton("Select")
-        self.change_btn.setProperty("variant", "ghost")
+        self.change_btn.setProperty("variant", "compact")
         self.change_btn.setFixedHeight(26)
         self.change_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.change_btn.clicked.connect(self.browse_clicked.emit)
@@ -1045,7 +977,7 @@ class DropZone(QFrame):
         headline.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(headline)
 
-        subtitle = QLabel("or click to browse — scans nested subfolders recursively")
+        subtitle = QLabel("Or click to browse. Scans subfolders locally; original photos stay untouched.")
         subtitle.setFont(ui_font(13))
         subtitle.setStyleSheet(f"color: {COLORS['text_secondary']};")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1054,37 +986,19 @@ class DropZone(QFrame):
 
         layout.addSpacing(4)
 
-        chips_row = QHBoxLayout()
-        chips_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        chips_row.setSpacing(6)
-        for fmt in self.SUPPORTED_FORMAT_BADGES:
-            chip = QLabel(fmt)
-            chip.setObjectName("FormatChip")
-            chip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            chips_row.addWidget(chip)
-        layout.addLayout(chips_row)
-
-        note = QLabel("100% local AI processing — your original photos stay untouched")
-        note.setFont(ui_font(11))
-        note.setStyleSheet(f"color: {COLORS['text_muted']};")
-        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        layout.addWidget(note)
+        formats_lbl = QLabel(" · ".join(self.SUPPORTED_FORMAT_BADGES))
+        formats_lbl.setObjectName("DropZoneFormats")
+        formats_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        formats_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(formats_lbl)
 
         self.admin_warning_label = QLabel(
-            "Running as Administrator — Windows blocks drag-and-drop from File Explorer. "
-            "Launch normally from Explorer or click here to browse."
+            "Running as Administrator — Windows blocks drag-and-drop. Click here to browse, or launch normally."
         )
-        self.admin_warning_label.setFont(ui_font(11))
+        self.admin_warning_label.setObjectName("AdminNotice")
+        self.admin_warning_label.setFont(ui_font(12))
         self.admin_warning_label.setWordWrap(True)
         self.admin_warning_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.admin_warning_label.setStyleSheet(
-            "color: #f59e0b; "
-            "background-color: rgba(245, 158, 11, 0.10); "
-            "border: 1px solid rgba(245, 158, 11, 0.30); "
-            "border-radius: 8px; "
-            "padding: 6px 12px;"
-        )
         self.admin_warning_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.admin_warning_label.setVisible(is_running_as_admin())
         layout.addWidget(self.admin_warning_label)
@@ -1148,7 +1062,7 @@ class DragDropOverlay(QFrame):
 
         self.subtitle_label = QLabel("Scans JPG, PNG, BMP, WebP, HEIC/HEIF, and JXL recursively")
         self.subtitle_label.setFont(ui_font(13))
-        self.subtitle_label.setStyleSheet(f"color: {COLORS['accent_hover']};")
+        self.subtitle_label.setStyleSheet(f"color: {COLORS['accent_ink']};")
         self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.subtitle_label.setAcceptDrops(False)
         self.subtitle_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1418,6 +1332,7 @@ class LiveProgressStrip(QFrame):
         else:
             self.counter_label.setText("")
 
+        self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(percent)
 
@@ -1471,9 +1386,10 @@ class LiveProgressStrip(QFrame):
         self.meta_label.setVisible(False)
         self.step_pill.setText("Done")
         self.message_label.setText(message)
-        self.counter_label.setText("100%")
+        self.counter_label.setText("")
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
+        self.progress_bar.setVisible(False)
         self._set_visual_state("done")
         self.setVisible(True)
 
@@ -1487,6 +1403,7 @@ class LiveProgressStrip(QFrame):
         self.counter_label.setText("")
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(False)
         self._set_visual_state("idle")
         self.setVisible(True)
 
@@ -1591,27 +1508,27 @@ class RoundedTopImageCanvas(QWidget):
             painter.drawPixmap(ix, iy, icon_pix)
 
         if self._match_badge_text:
-            badge_font = ui_font(10, QFont.Weight.Bold)
+            badge_font = ui_font(11, QFont.Weight.Bold)
             painter.setFont(badge_font)
             fm = QFontMetrics(badge_font)
             tw = fm.horizontalAdvance(self._match_badge_text)
             pw = tw + 14
-            ph = 20
+            ph = 22
             margin = 7
             px = margin if self._match_badge_align == "left" else max(margin, self.width() - pw - margin)
             py = margin
             pill_rect = QRectF(px, py, pw, ph)
-            painter.setPen(QPen(QColor(COLORS["accent_hover"]), 1.1))
-            painter.setBrush(QBrush(QColor(17, 17, 26, 228)))
+            painter.setPen(QPen(QColor(COLORS["accent_ink"]), 1.0))
+            painter.setBrush(QBrush(QColor(11, 11, 13, 224)))
             painter.drawRoundedRect(pill_rect, 6.0, 6.0)
-            painter.setPen(QColor("#f5f3ff"))
+            painter.setPen(QColor(COLORS["text_primary"]))
             painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._match_badge_text)
 
         painter.end()
 
 
 class PersonCard(QFrame):
-    """Astra 6.3 Person card (196x248, 16:13 rounded-top thumbnail, hover Rename, drag-to-merge)."""
+    """Person card (default 196x248, optional compact size for merge pair previews)."""
 
     clicked = pyqtSignal(str, str)  # folder_name, folder_path
     rename_requested = pyqtSignal(str, str)  # folder_name, folder_path
@@ -1628,6 +1545,9 @@ class PersonCard(QFrame):
         folder_path: str,
         image_count: int,
         parent: QWidget | None = None,
+        *,
+        card_width: int = CARD_WIDTH,
+        card_height: int = CARD_HEIGHT,
     ) -> None:
         super().__init__(parent)
         self.folder_name = folder_name
@@ -1638,7 +1558,15 @@ class PersonCard(QFrame):
         self._drag_start_pos: QPoint | None = None
         self._drag_started = False
 
-        self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
+        self._card_width = int(card_width)
+        self._card_height = int(card_height)
+        self._thumb_width = max(80, self._card_width - 2)
+        if self._card_width == self.CARD_WIDTH and self._card_height == self.CARD_HEIGHT:
+            self._thumb_height = self.THUMB_HEIGHT
+        else:
+            self._thumb_height = max(72, int(round(self._card_height * 0.61)))
+
+        self.setFixedSize(self._card_width, self._card_height)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAcceptDrops(not self._is_group)
@@ -1653,17 +1581,16 @@ class PersonCard(QFrame):
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
 
-        # Top 16:13 rounded-top image canvas
         placeholder_kind = "group" if self._is_group else "person"
         self.thumb_canvas = RoundedTopImageCanvas(radius=11.0, placeholder_kind=placeholder_kind)
-        self.thumb_canvas.setFixedSize(self.THUMB_WIDTH, self.THUMB_HEIGHT)
+        self.thumb_canvas.setFixedSize(self._thumb_width, self._thumb_height)
         layout.addWidget(self.thumb_canvas)
 
-        # Bottom metadata area (88px remaining -> spacious, zero vertical clipping)
         footer = QWidget()
         footer_layout = QVBoxLayout(footer)
-        footer_layout.setContentsMargins(12, 10, 12, 12)
-        footer_layout.setSpacing(6)
+        pad_v = 8 if self._card_height < self.CARD_HEIGHT else 10
+        footer_layout.setContentsMargins(11, pad_v, 11, pad_v)
+        footer_layout.setSpacing(4 if self._card_height < self.CARD_HEIGHT else 6)
 
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
@@ -1673,7 +1600,7 @@ class PersonCard(QFrame):
         self.name_label.setFont(ui_font(14, QFont.Weight.DemiBold))
         self.name_label.setToolTip(self.display_name)
         fm = QFontMetrics(self.name_label.font())
-        max_name_w = 118 if not self._is_group else 168
+        max_name_w = max(80, self._card_width - 28) if self._is_group else max(76, self._card_width - 78)
         self.name_label.setText(fm.elidedText(self.display_name, Qt.TextElideMode.ElideRight, max_name_w))
         top_row.addWidget(self.name_label, stretch=1)
 
@@ -1730,7 +1657,7 @@ class PersonCard(QFrame):
             if os.path.exists(rep_path):
                 qimg = load_qimage(
                     rep_path,
-                    target_size=(self.THUMB_WIDTH, self.THUMB_HEIGHT),
+                    target_size=(self._thumb_width, self._thumb_height),
                     crop_to_fill=True,
                 )
                 if not qimg.isNull():
@@ -1750,7 +1677,7 @@ class PersonCard(QFrame):
                 img_path = os.path.join(self.folder_path, fname)
                 worker = ThumbnailWorker(
                     img_path,
-                    target_size=(self.THUMB_WIDTH, self.THUMB_HEIGHT),
+                    target_size=(self._thumb_width, self._thumb_height),
                     crop_square=False,
                     crop_to_fill=True,
                 )
@@ -1879,23 +1806,18 @@ class PersonCard(QFrame):
             event.ignore()
 
     def set_merge_suggestion_hint(self, similarity_pct: float | None, direction: str | None) -> None:
-        """Apply static directional match badge & inward border when paired for suggested merge."""
+        """Apply pairing property without stamping overlay pills across portrait photos."""
         if similarity_pct is None or direction not in ("left", "right"):
             self.setProperty("mergeSuggest", "none")
-            self.thumb_canvas.set_match_badge("")
         else:
-            pct_int = int(round(similarity_pct))
             self.setProperty("mergeSuggest", direction)
-            if direction == "right":
-                self.thumb_canvas.set_match_badge(f"{pct_int}% match \u2192", align="right")
-            else:
-                self.thumb_canvas.set_match_badge(f"\u2190 {pct_int}% match", align="left")
+        self.thumb_canvas.set_match_badge("")
         self.style().unpolish(self)
         self.style().polish(self)
 
 
 class MergeSuggestionPairWidget(QFrame):
-    """Groups two >80% matching PersonCards closer together with static inward directional cues."""
+    """Groups two look-alike PersonCards cleanly above the gallery with one link cue and clear actions."""
 
     merge_clicked = pyqtSignal(str, str, str, str, float, object)  # src_name, src_path, tgt_name, tgt_path, pct, self
     dismiss_clicked = pyqtSignal(str, str)  # left_name, right_name
@@ -1916,64 +1838,67 @@ class MergeSuggestionPairWidget(QFrame):
 
         self.setObjectName("MergePairContainer")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setFixedSize(432, 304)
+        seam_w = 22
+        pair_w = left_card.width() + right_card.width() + seam_w + 24
+        pair_h = max(left_card.height(), right_card.height()) + 54
+        self.setFixedSize(pair_w, pair_h)
 
         self.left_card.set_merge_suggestion_hint(self.similarity_pct, "right")
         self.right_card.set_merge_suggestion_hint(self.similarity_pct, "left")
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(8)
 
-        # Paired cards pulled close together across a static inward-arrow seam
+        # Paired cards with centered seam aligning the link icon beside the portraits
         cards_row = QHBoxLayout()
         cards_row.setContentsMargins(0, 0, 0, 0)
-        cards_row.setSpacing(4)
+        cards_row.setSpacing(2)
         cards_row.addWidget(self.left_card)
 
-        seam = QVBoxLayout()
-        seam.setContentsMargins(0, 0, 0, 0)
-        seam.setSpacing(6)
-        seam.addStretch()
-        arr_r = QLabel()
-        arr_r.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        arr_r.setPixmap(create_vector_pixmap("arrow_right", size=14, color=COLORS["accent_hover"], stroke_width=2.0))
-        seam.addWidget(arr_r)
-        arr_l = QLabel()
-        arr_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        arr_l.setPixmap(create_vector_pixmap("arrow_left", size=14, color=COLORS["accent_hover"], stroke_width=2.0))
-        seam.addWidget(arr_l)
-        seam.addStretch()
-        cards_row.addLayout(seam)
+        seam_wrap = QWidget()
+        seam_wrap.setFixedWidth(seam_w)
+        seam_col = QVBoxLayout(seam_wrap)
+        seam_col.setContentsMargins(0, max(18, left_card._thumb_height // 2 - 8), 0, 0)
+        seam_col.setSpacing(0)
+        link_icon = QLabel()
+        link_icon.setFixedSize(16, 16)
+        link_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        link_icon.setPixmap(create_vector_pixmap("merge", size=14, color=COLORS["accent_ink"], stroke_width=1.7))
+        seam_col.addWidget(link_icon, alignment=Qt.AlignmentFlag.AlignHCenter)
+        seam_col.addStretch()
+        cards_row.addWidget(seam_wrap)
 
         cards_row.addWidget(self.right_card)
         outer.addLayout(cards_row)
 
-        # Compact suggestion footer: similarity badge + Merge button + dismiss button
+        # Pair action bar: Dismiss left, similarity + Merge grouped right
         bar = QHBoxLayout()
-        bar.setContentsMargins(4, 0, 4, 0)
+        bar.setContentsMargins(2, 0, 2, 0)
         bar.setSpacing(8)
 
-        self.match_label = QLabel(f"{int(round(self.similarity_pct))}% match suggested")
-        self.match_label.setObjectName("PairMatchLabel")
-        bar.addWidget(self.match_label)
-        bar.addStretch()
-
-        self.dismiss_btn = QPushButton("×")
+        self.dismiss_btn = QPushButton("")
         self.dismiss_btn.setObjectName("PairDismissButton")
+        self.dismiss_btn.setIcon(create_vector_icon("close", 12, COLORS["text_secondary"]))
+        self.dismiss_btn.setAccessibleName("Dismiss merge suggestion")
         self.dismiss_btn.setToolTip("Dismiss merge suggestion")
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dismiss_btn.setFixedSize(28, 28)
+        self.dismiss_btn.setFixedSize(26, 26)
         self.dismiss_btn.clicked.connect(
             lambda: self.dismiss_clicked.emit(self.left_card.folder_name, self.right_card.folder_name)
         )
         bar.addWidget(self.dismiss_btn)
+        bar.addStretch()
+
+        self.match_label = QLabel(f"{int(round(self.similarity_pct))}% match")
+        self.match_label.setObjectName("PairMatchLabel")
+        bar.addWidget(self.match_label)
 
         self.merge_btn = QPushButton("Merge")
         self.merge_btn.setObjectName("PairMergeButton")
-        self.merge_btn.setIcon(create_vector_icon("merge", 13, "#ffffff", 1.8))
+        self.merge_btn.setIcon(create_vector_icon("merge", 13, COLORS["text_on_accent"], 1.8))
         self.merge_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.merge_btn.setFixedHeight(28)
+        self.merge_btn.setFixedHeight(26)
         self.merge_btn.clicked.connect(self._on_merge_clicked)
         bar.addWidget(self.merge_btn)
 
@@ -2085,15 +2010,15 @@ class RoundedImageBox(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._status_text)
 
         if self._format_badge:
-            badge_font = ui_font(10, QFont.Weight.Bold)
+            badge_font = ui_font(11, QFont.Weight.Bold)
             painter.setFont(badge_font)
             fm = QFontMetrics(badge_font)
             tw = fm.horizontalAdvance(self._format_badge)
-            badge_rect = QRectF(7.0, 7.0, float(tw) + 12.0, 18.0)
-            painter.setPen(QPen(QColor(255, 255, 255, 55), 1.0))
-            painter.setBrush(QBrush(QColor(9, 9, 11, 215)))
-            painter.drawRoundedRect(badge_rect, 5.0, 5.0)
-            painter.setPen(QColor("#f4f4f5"))
+            badge_rect = QRectF(7.0, 7.0, float(tw) + 12.0, 20.0)
+            painter.setPen(QPen(QColor(255, 255, 255, 50), 1.0))
+            painter.setBrush(QBrush(QColor(11, 11, 13, 222)))
+            painter.drawRoundedRect(badge_rect, 6.0, 6.0)
+            painter.setPen(QColor(COLORS["text_primary"]))
             painter.drawText(badge_rect, int(Qt.AlignmentFlag.AlignCenter), self._format_badge)
 
         painter.end()
@@ -2175,7 +2100,7 @@ class FolderView(QWidget):
 
         self.folder_icon_label = QLabel()
         self.folder_icon_label.setFixedSize(22, 22)
-        self.folder_icon_label.setPixmap(create_vector_pixmap("person", 20, COLORS["accent_hover"]))
+        self.folder_icon_label.setPixmap(create_vector_pixmap("person", 20, COLORS["accent_ink"]))
         header_layout.addWidget(self.folder_icon_label)
 
         name_col = QVBoxLayout()
@@ -2183,9 +2108,11 @@ class FolderView(QWidget):
 
         self.name_input = QLineEdit()
         self.name_input.setObjectName("FolderTitleInput")
+        self.name_input.setMinimumWidth(180)
+        self.name_input.setMaximumWidth(320)
         self.name_input.setAcceptDrops(False)
         self.name_input.returnPressed.connect(self.rename_folder)
-        name_col.addWidget(self.name_input)
+        name_col.addWidget(self.name_input, alignment=Qt.AlignmentFlag.AlignLeft)
 
         sub_row = QHBoxLayout()
         sub_row.setContentsMargins(10, 0, 0, 0)
@@ -2203,7 +2130,8 @@ class FolderView(QWidget):
         sub_row.addStretch()
 
         name_col.addLayout(sub_row)
-        header_layout.addLayout(name_col, stretch=1)
+        header_layout.addLayout(name_col)
+        header_layout.addStretch()
 
         self.rename_btn = QPushButton("Rename")
         self.rename_btn.setProperty("variant", "secondary")
@@ -2273,10 +2201,12 @@ class FolderView(QWidget):
         display_name = format_person_display_name(folder_name)
         is_group = folder_name == "all_group_photos"
         self.folder_icon_label.setPixmap(
-            create_vector_pixmap("group" if is_group else "person", 20, COLORS["accent_hover"])
+            create_vector_pixmap("group" if is_group else "person", 20, COLORS["accent_ink"])
         )
         self.name_input.setText(display_name)
         self.name_input.setReadOnly(is_group)
+        self.name_input.style().unpolish(self.name_input)
+        self.name_input.style().polish(self.name_input)
         self.rename_btn.setEnabled(not is_group)
 
         try:
@@ -2292,7 +2222,7 @@ class FolderView(QWidget):
             pass
 
         noun = "photo" if len(self.all_image_paths) == 1 else "photos"
-        self.image_count_label.setText(f"{len(self.all_image_paths)} {noun} • Click any photo to inspect")
+        self.image_count_label.setText(f"{len(self.all_image_paths)} {noun} · Click any photo to open")
         self.load_next_batch()
 
     def on_thumbnail_ready(self, generation: int, path: str, image: QImage) -> None:
@@ -2356,6 +2286,13 @@ class FolderView(QWidget):
 
         new_name = self.name_input.text().strip()
         if not new_name:
+            self.name_input.setFocus()
+            self.name_input.selectAll()
+            return
+
+        if new_name == format_person_display_name(self.folder_name) or sanitize_folder_name(new_name) == self.folder_name:
+            self.name_input.setFocus()
+            self.name_input.selectAll()
             return
 
         try:
@@ -2376,6 +2313,8 @@ class FolderView(QWidget):
             return
 
         if new_path == old_path:
+            self.name_input.setFocus()
+            self.name_input.selectAll()
             return
 
         self.folder_path = new_path
@@ -2438,13 +2377,23 @@ class SettingsView(QWidget):
         self._init_ui()
         self.set_settings(initial_settings or DEFAULT_SETTINGS)
 
+    @staticmethod
+    def _make_divider() -> QFrame:
+        div = QFrame()
+        div.setObjectName("SectionDivider")
+        div.setFixedHeight(1)
+        return div
+
     def _init_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
         outer.setSpacing(16)
 
-        # Header
-        header = QHBoxLayout()
+        # Header aligned to the 740px settings column width
+        header_container = QWidget()
+        header_container.setMaximumWidth(740)
+        header = QHBoxLayout(header_container)
+        header.setContentsMargins(0, 0, 0, 0)
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
 
@@ -2452,7 +2401,7 @@ class SettingsView(QWidget):
         title.setFont(ui_font(22, QFont.Weight.Bold))
         title_col.addWidget(title)
 
-        sub = QLabel("Tune face clustering sensitivity, folder scanning, and hardware acceleration")
+        sub = QLabel("Adjust face matching sensitivity, folder scanning, and hardware acceleration")
         sub.setFont(ui_font(13))
         sub.setStyleSheet(f"color: {COLORS['text_secondary']};")
         title_col.addWidget(sub)
@@ -2463,9 +2412,9 @@ class SettingsView(QWidget):
         back_btn.setIcon(create_vector_icon("arrow_left", 14, COLORS["text_secondary"]))
         back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         back_btn.clicked.connect(self.back_clicked.emit)
-        header.addWidget(back_btn)
+        header.addWidget(back_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        outer.addLayout(header)
+        outer.addWidget(header_container)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -2487,19 +2436,21 @@ class SettingsView(QWidget):
         grouping_card.setObjectName("SettingsCard")
         g_layout = QVBoxLayout(grouping_card)
         g_layout.setContentsMargins(20, 18, 20, 18)
-        g_layout.setSpacing(16)
+        g_layout.setSpacing(14)
 
         g_title = QLabel("Face Clustering & Groups")
         g_title.setFont(ui_font(15, QFont.Weight.Bold))
         g_layout.addWidget(g_title)
 
         # Similarity slider row
+        sim_block = QVBoxLayout()
+        sim_block.setSpacing(8)
         sim_header = QHBoxLayout()
         sim_lbl_col = QVBoxLayout()
         sim_lbl_col.setSpacing(2)
         sim_lbl = QLabel("Similarity Threshold")
         sim_lbl.setFont(ui_font(13, QFont.Weight.DemiBold))
-        sim_desc = QLabel("Controls how strict face matching is (0.35 = looser, 0.75 = stricter; default 0.50)")
+        sim_desc = QLabel("Stricter matching reduces false merges; looser matching groups varied angles (0.35–0.75)")
         sim_desc.setFont(ui_font(12))
         sim_desc.setStyleSheet(f"color: {COLORS['text_secondary']};")
         sim_lbl_col.addWidget(sim_lbl)
@@ -2508,8 +2459,11 @@ class SettingsView(QWidget):
 
         self.similarity_value_pill = QLabel("0.50")
         self.similarity_value_pill.setObjectName("SettingsValuePill")
-        sim_header.addWidget(self.similarity_value_pill)
-        g_layout.addLayout(sim_header)
+        self.similarity_value_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.similarity_value_pill.setFixedHeight(26)
+        self.similarity_value_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        sim_header.addWidget(self.similarity_value_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
+        sim_block.addLayout(sim_header)
 
         self.similarity_slider = QSlider(Qt.Orientation.Horizontal)
         self.similarity_slider.setRange(35, 75)
@@ -2518,17 +2472,20 @@ class SettingsView(QWidget):
         self.similarity_slider.setValue(50)
         self.similarity_slider.setAcceptDrops(False)
         self.similarity_slider.valueChanged.connect(self._on_similarity_changed)
-        g_layout.addWidget(self.similarity_slider)
+        sim_block.addWidget(self.similarity_slider)
+        g_layout.addLayout(sim_block)
+
+        g_layout.addWidget(self._make_divider())
 
         # Merge Suggestion Threshold slider row
+        merge_block = QVBoxLayout()
+        merge_block.setSpacing(8)
         merge_header = QHBoxLayout()
         merge_lbl_col = QVBoxLayout()
         merge_lbl_col.setSpacing(2)
         merge_lbl = QLabel("Merge Suggestion Threshold")
         merge_lbl.setFont(ui_font(13, QFont.Weight.DemiBold))
-        merge_desc = QLabel(
-            "Minimum representative similarity % to suggest merging look-alike folders (50% = more, 98% = strictest; default 80%)"
-        )
+        merge_desc = QLabel("Minimum similarity to suggest combining look-alike person folders (50%–98%)")
         merge_desc.setFont(ui_font(12))
         merge_desc.setStyleSheet(f"color: {COLORS['text_secondary']};")
         merge_lbl_col.addWidget(merge_lbl)
@@ -2537,8 +2494,11 @@ class SettingsView(QWidget):
 
         self.merge_threshold_value_pill = QLabel("80%")
         self.merge_threshold_value_pill.setObjectName("SettingsValuePill")
-        merge_header.addWidget(self.merge_threshold_value_pill)
-        g_layout.addLayout(merge_header)
+        self.merge_threshold_value_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.merge_threshold_value_pill.setFixedHeight(26)
+        self.merge_threshold_value_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        merge_header.addWidget(self.merge_threshold_value_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
+        merge_block.addLayout(merge_header)
 
         self.merge_threshold_slider = QSlider(Qt.Orientation.Horizontal)
         self.merge_threshold_slider.setRange(50, 98)
@@ -2547,7 +2507,10 @@ class SettingsView(QWidget):
         self.merge_threshold_slider.setValue(80)
         self.merge_threshold_slider.setAcceptDrops(False)
         self.merge_threshold_slider.valueChanged.connect(self._on_merge_threshold_changed)
-        g_layout.addWidget(self.merge_threshold_slider)
+        merge_block.addWidget(self.merge_threshold_slider)
+        g_layout.addLayout(merge_block)
+
+        g_layout.addWidget(self._make_divider())
 
         # Group min faces row
         grp_row = QHBoxLayout()
@@ -2555,7 +2518,7 @@ class SettingsView(QWidget):
         grp_lbl_col.setSpacing(2)
         grp_lbl = QLabel("Group Photos Minimum Faces")
         grp_lbl.setFont(ui_font(13, QFont.Weight.DemiBold))
-        grp_desc = QLabel("Photos with at least this many detected faces are copied to Group Photos")
+        grp_desc = QLabel("Copy photos with at least this many detected faces into Group Photos")
         grp_desc.setFont(ui_font(12))
         grp_desc.setStyleSheet(f"color: {COLORS['text_secondary']};")
         grp_lbl_col.addWidget(grp_lbl)
@@ -2568,20 +2531,27 @@ class SettingsView(QWidget):
             self.min_group_spin.lineEdit().setAcceptDrops(False)
         self.min_group_spin.setRange(2, 20)
         self.min_group_spin.setValue(3)
+        self.min_group_spin.setFixedWidth(92)
+        self.min_group_spin.setFixedHeight(34)
         self.min_group_spin.valueChanged.connect(self._emit_settings)
-        grp_row.addWidget(self.min_group_spin)
+        grp_row.addWidget(self.min_group_spin, alignment=Qt.AlignmentFlag.AlignVCenter)
         g_layout.addLayout(grp_row)
 
+        g_layout.addWidget(self._make_divider())
+
+        confirm_block = QVBoxLayout()
+        confirm_block.setSpacing(3)
         self.confirm_merge_checkbox = ToggleSwitch("Confirm before merging person folders")
         self.confirm_merge_checkbox.setFont(ui_font(13, QFont.Weight.Medium))
         self.confirm_merge_checkbox.setChecked(True)
         self.confirm_merge_checkbox.toggled.connect(self._emit_settings)
-        g_layout.addWidget(self.confirm_merge_checkbox)
+        confirm_block.addWidget(self.confirm_merge_checkbox)
 
-        merge_note = QLabel("Shows a confirmation prompt when dragging one person card onto another.")
+        merge_note = QLabel("Ask before combining folders when dragging one person card onto another.")
         merge_note.setFont(ui_font(12))
         merge_note.setStyleSheet(f"color: {COLORS['text_secondary']}; padding-left: 48px;")
-        g_layout.addWidget(merge_note)
+        confirm_block.addWidget(merge_note)
+        g_layout.addLayout(confirm_block)
 
         card_col.addWidget(grouping_card)
 
@@ -2596,36 +2566,47 @@ class SettingsView(QWidget):
         p_title.setFont(ui_font(15, QFont.Weight.Bold))
         p_layout.addWidget(p_title)
 
-        self.recursive_checkbox = ToggleSwitch("Include Subfolders (scan nested directories recursively)")
+        rec_block = QVBoxLayout()
+        rec_block.setSpacing(3)
+        self.recursive_checkbox = ToggleSwitch("Include subfolders")
         self.recursive_checkbox.setFont(ui_font(13, QFont.Weight.Medium))
         self.recursive_checkbox.setChecked(True)
         self.recursive_checkbox.toggled.connect(self._emit_settings)
-        p_layout.addWidget(self.recursive_checkbox)
+        rec_block.addWidget(self.recursive_checkbox)
 
-        rec_note = QLabel("Automatically discovers photos inside albums and nested day folders.")
+        rec_note = QLabel("Discover photos inside nested event and day directories recursively.")
         rec_note.setFont(ui_font(12))
         rec_note.setStyleSheet(f"color: {COLORS['text_secondary']}; padding-left: 48px;")
-        p_layout.addWidget(rec_note)
+        rec_block.addWidget(rec_note)
+        p_layout.addLayout(rec_block)
 
-        self.prefer_gpu_checkbox = ToggleSwitch("Prefer GPU Acceleration (DirectML / CUDA / CoreML)")
+        p_layout.addWidget(self._make_divider())
+
+        gpu_block = QVBoxLayout()
+        gpu_block.setSpacing(3)
+        self.prefer_gpu_checkbox = ToggleSwitch("Use GPU acceleration")
         self.prefer_gpu_checkbox.setFont(ui_font(13, QFont.Weight.Medium))
         self.prefer_gpu_checkbox.setChecked(True)
         self.prefer_gpu_checkbox.toggled.connect(self._emit_settings)
-        p_layout.addWidget(self.prefer_gpu_checkbox)
+        gpu_block.addWidget(self.prefer_gpu_checkbox)
 
-        gpu_note = QLabel("Disable only if you experience GPU driver issues and want to force CPU execution.")
+        gpu_note = QLabel("DirectML, CUDA, or CoreML; disable to force CPU execution.")
         gpu_note.setFont(ui_font(12))
         gpu_note.setStyleSheet(f"color: {COLORS['text_secondary']}; padding-left: 48px;")
-        p_layout.addWidget(gpu_note)
+        gpu_block.addWidget(gpu_note)
+        p_layout.addLayout(gpu_block)
+
+        p_layout.addWidget(self._make_divider())
 
         # AI Face Model row
         model_row = QHBoxLayout()
+        model_row.setSpacing(10)
         model_lbl_col = QVBoxLayout()
         model_lbl_col.setSpacing(2)
-        model_lbl = QLabel("AI Face Recognition Backend")
+        model_lbl = QLabel("Face Recognition Model")
         model_lbl.setFont(ui_font(13, QFont.Weight.DemiBold))
         model_desc = QLabel(
-            "buffalo_l (ResNet50, bundled offline) or antelopev2 (ResNet100 accuracy, ~236 MB download)"
+            "buffalo_l runs offline; antelopev2 (~236 MB) improves accuracy on tricky angles."
         )
         model_desc.setFont(ui_font(12))
         model_desc.setStyleSheet(f"color: {COLORS['text_secondary']};")
@@ -2636,15 +2617,16 @@ class SettingsView(QWidget):
 
         self.model_value_pill = QLabel("buffalo_l")
         self.model_value_pill.setObjectName("SettingsValuePill")
+        self.model_value_pill.setFixedHeight(26)
         self.model_value_pill.setAcceptDrops(False)
-        model_row.addWidget(self.model_value_pill)
+        model_row.addWidget(self.model_value_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.model_switch_btn = QPushButton("Switch / Download...")
         self.model_switch_btn.setProperty("variant", "secondary")
         self.model_switch_btn.setAcceptDrops(False)
         self.model_switch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_switch_btn.clicked.connect(self.model_switch_requested.emit)
-        model_row.addWidget(self.model_switch_btn)
+        model_row.addWidget(self.model_switch_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
         p_layout.addLayout(model_row)
 
         card_col.addWidget(perf_card)

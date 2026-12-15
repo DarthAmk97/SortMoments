@@ -633,7 +633,7 @@ def test_standalone_dropzone_accepts_drag_move_and_drop(qapp, tmp_path):
     dz.deleteLater()
 
 
-def test_sidebar_quick_tips_card_present(qapp, tmp_path, monkeypatch):
+def test_sidebar_clean_navigation_without_quick_tips_clutter(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("SM_CONFIG_PATH", str(tmp_path / "config.json"))
     window = SortMomentsApp()
     window.resize(1300, 850)
@@ -642,14 +642,12 @@ def test_sidebar_quick_tips_card_present(qapp, tmp_path, monkeypatch):
     try:
         from PyQt6.QtWidgets import QLabel
 
-        tips_card = window.sidebar.tips_card
-        assert tips_card.isVisible()
-        texts = " ".join(lbl.text() for lbl in tips_card.findChildren(QLabel))
-        assert "Merge people" in texts
-        assert "Drag a card onto another" in texts
-        assert "Drop anywhere" in texts
-        assert "Quick rename" in texts
-        assert "Lightbox keys" in texts
+        assert not hasattr(window.sidebar, "tips_card")
+        texts = " ".join(lbl.text() for lbl in window.sidebar.findChildren(QLabel))
+        assert "QUICK TIPS" not in texts
+        assert "All People" in texts
+        assert "Settings" in texts
+        assert "Diagnostics & Logs" in texts
     finally:
         window.close()
         window.deleteLater()
@@ -1064,7 +1062,9 @@ def test_merge_suggestion_pair_render_dismiss_and_cover_merge(qapp, tmp_path, mo
         assert pair.right_card.folder_name == "rename_1"
         assert pair.left_card.property("mergeSuggest") == "right"
         assert pair.right_card.property("mergeSuggest") == "left"
-        assert "match" in pair.left_card.thumb_canvas._match_badge_text
+        assert pair.left_card.thumb_canvas._match_badge_text == ""
+        assert pair.right_card.thumb_canvas._match_badge_text == ""
+        assert "match" in pair.match_label.text()
         assert pair.similarity_pct > 80.0
 
         # Real MergeConfirmDialog allows choosing source cover image
@@ -1141,6 +1141,102 @@ def test_brand_icons_are_transparent_and_borderless(qapp):
 
     loaded = po._load_app_icon()
     assert not loaded.isNull()
+
+
+def test_ui_craft_refinements(qapp, tmp_path, monkeypatch):
+    from sortmoments.model_packs import MODEL_PACKS
+    from ui.dialogs import ModelSwitcherDialog
+    from ui.widgets import LiveProgressStrip
+
+    monkeypatch.setenv("SM_CONFIG_PATH", str(tmp_path / "config.json"))
+    folder = tmp_path / "album"
+    folder.mkdir()
+    _make_sample_jpeg(folder / "photo_1.jpg")
+
+    window = SortMomentsApp()
+    window.resize(1300, 850)
+    window.show()
+    qapp.processEvents()
+    try:
+        window.set_folder(str(folder))
+        if window.main_view.scan_worker is not None:
+            window.main_view.scan_worker.wait(2000)
+        qapp.processEvents()
+        # Before results exist, merge slider & gallery header stay hidden and placeholder is visible
+        assert not window.main_view.gallery_header_widget.isVisible()
+        assert window.main_view.placeholder_label.isVisible()
+        assert window.main_view.placeholder_label.alignment() & Qt.AlignmentFlag.AlignCenter
+
+        # Min window 1100x750: Settings header and card column never exceed viewport width
+        window.resize(1100, 750)
+        window.show_settings()
+        qapp.processEvents()
+        sv = window.settings_view
+        assert sv.width() <= 1100 - window.sidebar.width()
+        assert sv.reset_btn.mapTo(sv, sv.reset_btn.rect().bottomRight()).x() <= sv.width()
+
+        # Compact gallery header & merge threshold pill never stretch into empty slack
+        mv = window.main_view
+        window.show_main()
+        mv.empty_container.setVisible(False)
+        mv.workspace_container.setVisible(True)
+        mv.gallery_header_widget.setVisible(True)
+        mv.gallery_controls_widget.setVisible(True)
+        for w_size, h_size in ((1440, 900), (1100, 750)):
+            window.resize(w_size, h_size)
+            qapp.processEvents()
+            assert mv.merge_threshold_pill.width() <= mv.merge_threshold_pill.sizeHint().width() + 4
+            assert sv.similarity_value_pill.width() <= sv.similarity_value_pill.sizeHint().width() + 4
+            assert sv.merge_threshold_value_pill.width() <= sv.merge_threshold_value_pill.sizeHint().width() + 4
+            assert mv.gallery_hint.mapTo(mv, mv.gallery_hint.rect().bottomRight()).x() <= mv.width()
+    finally:
+        window.close()
+        window.deleteLater()
+
+    # FolderView Rename button focuses & selects unchanged input instead of silent no-op
+    p0 = tmp_path / "rename_0"
+    p0.mkdir()
+    _make_sample_jpeg(p0 / "shot.jpg")
+    fv = FolderView()
+    fv.load_folder(str(p0), "rename_0")
+    fv.show()
+    qapp.processEvents()
+    try:
+        fv.rename_btn.click()
+        qapp.processEvents()
+        assert fv.name_input.hasSelectedText()
+        assert fv.name_input.selectedText() == "Person 0"
+    finally:
+        fv.thread_pool.waitForDone(2000)
+        fv.close()
+        fv.deleteLater()
+
+    # LiveProgressStrip hides bar once completed
+    strip = LiveProgressStrip()
+    strip.start_run()
+    assert not strip.progress_bar.isHidden()
+    strip.set_completed("Organized into 2 people (5 faces)")
+    assert strip.progress_bar.isHidden()
+    strip.deleteLater()
+
+    # ModelSwitcherDialog shows neutral Done when unchanged, Switch when changing
+    root_dir = tmp_path / "models"
+    for name in ("buffalo_l", "antelopev2"):
+        pdir = root_dir / name
+        pdir.mkdir(parents=True)
+        (pdir / MODEL_PACKS[name]["det_file"]).write_bytes(b"det")
+        (pdir / MODEL_PACKS[name]["rec_file"]).write_bytes(b"rec")
+    dlg = ModelSwitcherDialog(current_model="buffalo_l", target_root=str(root_dir))
+    try:
+        assert dlg.primary_btn.text() == "Done"
+        assert dlg.primary_btn.property("variant") == "secondary"
+        dlg._select_model("antelopev2")
+        assert dlg.primary_btn.text() == "Switch to antelopev2"
+        assert dlg.primary_btn.property("variant") == "primary"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
 
 
 

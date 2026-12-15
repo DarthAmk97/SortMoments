@@ -21,8 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QFont, QKeyEvent, QPixmap
+from PyQt6.QtCore import QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QFont, QKeyEvent, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -304,7 +304,7 @@ class ImageViewer(QDialog):
         top_layout.addWidget(self.filename_label)
 
         self.counter_pill = QLabel("")
-        self.counter_pill.setObjectName("SourceBadge")
+        self.counter_pill.setObjectName("LightboxMetaPill")
         top_layout.addWidget(self.counter_pill)
 
         top_layout.addStretch()
@@ -323,8 +323,9 @@ class ImageViewer(QDialog):
         top_layout.addWidget(self.system_viewer_btn)
 
         close_btn = QPushButton()
-        close_btn.setProperty("variant", "ghost")
-        close_btn.setIcon(create_vector_icon("close", 15, COLORS["text_secondary"]))
+        close_btn.setProperty("variant", "secondary")
+        close_btn.setIcon(create_vector_icon("close", 14, COLORS["text_secondary"]))
+        close_btn.setAccessibleName("Close viewer")
         close_btn.setFixedSize(34, 34)
         close_btn.setToolTip("Close (Esc)")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -340,8 +341,11 @@ class ImageViewer(QDialog):
         stage_layout.setContentsMargins(16, 16, 16, 16)
         stage_layout.setSpacing(12)
 
-        self.prev_btn = QPushButton("‹")
+        self.prev_btn = QPushButton("")
         self.prev_btn.setObjectName("LightboxNavButton")
+        self.prev_btn.setIcon(create_vector_icon("arrow_left", 16, COLORS["text_primary"], 1.8))
+        self.prev_btn.setIconSize(QSize(16, 16))
+        self.prev_btn.setAccessibleName("Previous photo")
         self.prev_btn.setFixedSize(40, 40)
         self.prev_btn.setToolTip("Previous photo (Left Arrow)")
         self.prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -354,8 +358,11 @@ class ImageViewer(QDialog):
         self.image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         stage_layout.addWidget(self.image_label, stretch=1)
 
-        self.next_btn = QPushButton("›")
+        self.next_btn = QPushButton("")
         self.next_btn.setObjectName("LightboxNavButton")
+        self.next_btn.setIcon(create_vector_icon("arrow_right", 16, COLORS["text_primary"], 1.8))
+        self.next_btn.setIconSize(QSize(16, 16))
+        self.next_btn.setAccessibleName("Next photo")
         self.next_btn.setFixedSize(40, 40)
         self.next_btn.setToolTip("Next photo (Right Arrow)")
         self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -373,7 +380,7 @@ class ImageViewer(QDialog):
         bottom_layout.setSpacing(12)
 
         self.format_badge = QLabel("IMAGE")
-        self.format_badge.setObjectName("SourceBadge")
+        self.format_badge.setObjectName("LightboxMetaPill")
         bottom_layout.addWidget(self.format_badge)
 
         self.dimensions_label = QLabel("")
@@ -541,7 +548,7 @@ class DiagnosticsDialog(QDialog):
         title.setFont(ui_font(18, QFont.Weight.Bold))
         title_col.addWidget(title)
 
-        subtitle = QLabel("Inspect environment details, execution providers, and application logs")
+        subtitle = QLabel("Environment details and recent logs. Personal folder paths are redacted by default.")
         subtitle.setFont(ui_font(12))
         subtitle.setStyleSheet(f"color: {COLORS['text_secondary']};")
         title_col.addWidget(subtitle)
@@ -599,7 +606,7 @@ class DiagnosticsDialog(QDialog):
         controls.addStretch()
 
         refresh_btn = QPushButton("Refresh")
-        refresh_btn.setProperty("variant", "ghost")
+        refresh_btn.setProperty("variant", "secondary")
         refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh_btn.clicked.connect(self.refresh_diagnostics)
         controls.addWidget(refresh_btn)
@@ -646,7 +653,7 @@ class DiagnosticsDialog(QDialog):
         actions.addStretch()
 
         close_btn = QPushButton("Close")
-        close_btn.setProperty("variant", "ghost")
+        close_btn.setProperty("variant", "secondary")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.close)
         actions.addWidget(close_btn)
@@ -677,15 +684,17 @@ class DiagnosticsDialog(QDialog):
         )
         providers_str = ", ".join(str(p) for p in providers) if isinstance(providers, (list, tuple)) else str(providers)
         plugins = summary.get("plugins") or {}
-        plugin_note = (
-            f"heif={plugins.get('pillow_heif', False)}, jxl={plugins.get('pillow_jxl', False)}"
-            if isinstance(plugins, dict) and plugins
-            else ""
-        )
+        plugin_parts: list[str] = []
+        if isinstance(plugins, dict):
+            if plugins.get("pillow_heif"):
+                plugin_parts.append("HEIF")
+            if plugins.get("pillow_jxl"):
+                plugin_parts.append("JXL")
+        plugin_note = ", ".join(plugin_parts)
         ort_ver = summary.get("onnxruntime_version")
         prov_display = f"{providers_str} (ort {ort_ver})" if ort_ver and providers_str else (providers_str or "CPUExecutionProvider")
         if plugin_note:
-            prov_display = f"{prov_display} • {plugin_note}"
+            prov_display = f"{prov_display} · {plugin_note} enabled"
 
         mapping = {
             "app_version": str(summary.get("app_version", self.api.get("app_version", "1.1.0"))),
@@ -843,8 +852,23 @@ class RenamePersonDialog(QDialog):
 # Person Folder Merge Confirmation Dialog
 # ---------------------------------------------------------------------------
 
-def _load_person_preview_pixmap(folder_path: str, folder_name: str, size: int = 64) -> QPixmap:
-    """Load a crisp 64x64 preview pixmap for a person folder."""
+def _round_pixmap(pixmap: QPixmap, size: int, radius: float = 8.0) -> QPixmap:
+    """Clip a square preview pixmap to smooth rounded corners."""
+    rounded = QPixmap(size, size)
+    rounded.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(rounded)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0.0, 0.0, float(size), float(size)), radius, radius)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return rounded
+
+
+def _load_person_preview_pixmap(folder_path: str, folder_name: str, size: int = 68) -> QPixmap:
+    """Load a crisp rounded preview pixmap for a person folder."""
     if folder_path and os.path.isdir(folder_path):
         candidates = [
             os.path.join(folder_path, f"{folder_name}_representative_face.jpg"),
@@ -864,7 +888,7 @@ def _load_person_preview_pixmap(folder_path: str, folder_name: str, size: int = 
             if os.path.exists(path):
                 qimg = load_qimage(path, target_size=(size, size), crop_to_fill=True)
                 if not qimg.isNull():
-                    return QPixmap.fromImage(qimg)
+                    return _round_pixmap(QPixmap.fromImage(qimg), size=size, radius=8.0)
     return create_vector_pixmap("person", size=30, color=COLORS["text_muted"])
 
 
@@ -891,7 +915,7 @@ class MergeConfirmDialog(QDialog):
 
         self.setWindowTitle("Merge People — Sort Moments")
         self.setModal(True)
-        self.setFixedWidth(486)
+        self.setFixedWidth(468)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
@@ -900,7 +924,7 @@ class MergeConfirmDialog(QDialog):
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title = QLabel("Merge People?")
-        title.setFont(ui_font(17, QFont.Weight.Bold))
+        title.setFont(ui_font(18, QFont.Weight.Bold))
         title_row.addWidget(title)
         title_row.addStretch()
         if similarity_pct is not None and similarity_pct > 0:
@@ -915,15 +939,9 @@ class MergeConfirmDialog(QDialog):
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
 
-        # Side-by-side preview card with selectable cover tile picture
-        preview_card = QFrame()
-        preview_card.setObjectName("DiagnosticsSummaryCard")
-        preview_col = QVBoxLayout(preview_card)
-        preview_col.setContentsMargins(14, 12, 14, 12)
-        preview_col.setSpacing(10)
-
+        # Flat side-by-side selectable cover cards (zero card-in-card nesting)
         p_row = QHBoxLayout()
-        p_row.setContentsMargins(0, 0, 0, 0)
+        p_row.setContentsMargins(0, 2, 0, 2)
         p_row.setSpacing(12)
 
         self._cover_options: dict[str, tuple[QFrame, QLabel]] = {}
@@ -935,7 +953,7 @@ class MergeConfirmDialog(QDialog):
 
         arrow_lbl = QLabel()
         arrow_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        arrow_lbl.setPixmap(create_vector_pixmap("arrow_right", size=22, color=COLORS["accent_hover"], stroke_width=2.0))
+        arrow_lbl.setPixmap(create_vector_pixmap("arrow_right", size=18, color=COLORS["accent_ink"], stroke_width=2.0))
         p_row.addWidget(arrow_lbl)
 
         self.target_cover_card, tgt_pill = self._build_person_preview(
@@ -944,20 +962,11 @@ class MergeConfirmDialog(QDialog):
         self._cover_options["target"] = (self.target_cover_card, tgt_pill)
         p_row.addWidget(self.target_cover_card, stretch=1)
 
-        preview_col.addLayout(p_row)
-
-        cover_hint = QLabel("Click either photo above to keep it as this folder's tile image.")
-        cover_hint.setFont(ui_font(11))
-        cover_hint.setStyleSheet(f"color: {COLORS['text_muted']};")
-        cover_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview_col.addWidget(cover_hint)
-
-        layout.addWidget(preview_card)
+        layout.addLayout(p_row)
         self.set_selected_cover("target")
 
         note = QLabel(
-            "Duplicate photos already in the target folder are skipped automatically. "
-            "The merged source folder will be removed after combining."
+            "Duplicate files are skipped automatically, and the merged source folder is removed."
         )
         note.setFont(ui_font(12))
         note.setStyleSheet(f"color: {COLORS['text_muted']};")
@@ -1005,21 +1014,16 @@ class MergeConfirmDialog(QDialog):
         )
 
         col = QVBoxLayout(box)
-        col.setContentsMargins(10, 10, 10, 10)
-        col.setSpacing(5)
+        col.setContentsMargins(14, 14, 14, 14)
+        col.setSpacing(6)
         col.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        frame = QFrame()
-        frame.setObjectName("MergeThumbFrame")
-        frame.setFixedSize(68, 68)
-        frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        fl = QVBoxLayout(frame)
-        fl.setContentsMargins(2, 2, 2, 2)
         thumb = QLabel()
+        thumb.setFixedSize(68, 68)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        thumb.setPixmap(_load_person_preview_pixmap(folder_path, raw_name, size=64))
-        fl.addWidget(thumb)
-        col.addWidget(frame, alignment=Qt.AlignmentFlag.AlignCenter)
+        thumb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        thumb.setPixmap(_load_person_preview_pixmap(folder_path, raw_name, size=68))
+        col.addWidget(thumb, alignment=Qt.AlignmentFlag.AlignCenter)
 
         name_lbl = QLabel(display_name)
         name_lbl.setFont(ui_font(13, QFont.Weight.DemiBold))
@@ -1029,14 +1033,15 @@ class MergeConfirmDialog(QDialog):
 
         noun = "photo" if count == 1 else "photos"
         cnt_lbl = QLabel(f"{count} {noun}")
-        cnt_lbl.setFont(ui_font(11))
+        cnt_lbl.setFont(ui_font(12))
         cnt_lbl.setStyleSheet(f"color: {COLORS['text_secondary']};")
         cnt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cnt_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         col.addWidget(cnt_lbl)
 
-        cover_pill = QLabel("Keep cover")
+        cover_pill = QLabel("Set as cover")
         cover_pill.setObjectName("CoverPill")
+        cover_pill.setProperty("status", "ready")
         cover_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cover_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         col.addWidget(cover_pill, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1047,8 +1052,11 @@ class MergeConfirmDialog(QDialog):
         for opt_key, (card, pill) in self._cover_options.items():
             is_sel = opt_key == self._selected_cover
             card.setProperty("selected", "true" if is_sel else "false")
-            pill.setText("Selected cover" if is_sel else "Use this photo")
+            pill.setText("Selected cover" if is_sel else "Set as cover")
+            pill.setProperty("status", "selected" if is_sel else "ready")
             pill.setVisible(True)
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
             card.style().unpolish(card)
             card.style().polish(card)
 
@@ -1207,13 +1215,12 @@ class ModelSwitcherDialog(QDialog):
         layout.setSpacing(12)
 
         title = QLabel("Choose AI Face Model")
-        title.setFont(ui_font(17, QFont.Weight.Bold))
+        title.setFont(ui_font(18, QFont.Weight.Bold))
         layout.addWidget(title)
 
         sub = QLabel(
-            "Default buffalo_l stays bundled offline (~360 MB app). "
-            "You can download antelopev2 (~236 MB) once on demand for higher accuracy — "
-            "switching backends starts a fresh face cache automatically."
+            "buffalo_l is ready offline. Download antelopev2 (~236 MB) once for higher accuracy; "
+            "switching models refreshes the face cache."
         )
         sub.setFont(ui_font(12))
         sub.setStyleSheet(f"color: {COLORS['text_secondary']};")
@@ -1286,7 +1293,18 @@ class ModelSwitcherDialog(QDialog):
         name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         top.addWidget(name_lbl)
 
-        sub_lbl = QLabel(str(spec["subtitle"]))
+        if model_key == "buffalo_l":
+            sub_text = "Fast & Balanced · Bundled Offline"
+            desc_text = "Default face model ready offline for fast sorting across large libraries."
+        elif model_key == "antelopev2":
+            installed = self._is_installed(model_key)
+            sub_text = "Higher Accuracy (ResNet100)" if installed else "Higher Accuracy · ~236 MB Download"
+            desc_text = "Stronger recognition model for tricky lighting, side angles, and large family events."
+        else:
+            sub_text = str(spec["subtitle"])
+            desc_text = str(spec["description"])
+
+        sub_lbl = QLabel(sub_text)
         sub_lbl.setFont(ui_font(12, QFont.Weight.Medium))
         sub_lbl.setStyleSheet(f"color: {COLORS['text_secondary']};")
         sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1294,11 +1312,12 @@ class ModelSwitcherDialog(QDialog):
 
         status_pill = QLabel("")
         status_pill.setObjectName("CoverPill")
+        status_pill.setProperty("status", "ready")
         status_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         top.addWidget(status_pill)
         col.addLayout(top)
 
-        desc_lbl = QLabel(str(spec["description"]))
+        desc_lbl = QLabel(desc_text)
         desc_lbl.setFont(ui_font(12))
         desc_lbl.setStyleSheet(f"color: {COLORS['text_muted']};")
         desc_lbl.setWordWrap(True)
@@ -1306,6 +1325,12 @@ class ModelSwitcherDialog(QDialog):
         col.addWidget(desc_lbl)
 
         return box, status_pill
+
+    def _set_primary_variant(self, variant: str) -> None:
+        if self.primary_btn.property("variant") != variant:
+            self.primary_btn.setProperty("variant", variant)
+            self.primary_btn.style().unpolish(self.primary_btn)
+            self.primary_btn.style().polish(self.primary_btn)
 
     def _refresh_cards_and_cta(self) -> None:
         for key, (card, pill) in self._card_widgets.items():
@@ -1315,16 +1340,22 @@ class ModelSwitcherDialog(QDialog):
             card.setProperty("selected", "true" if is_sel else "false")
             if is_cur and installed:
                 pill.setText("Active")
+                pill.setProperty("status", "active")
             elif installed:
                 pill.setText("Ready")
+                pill.setProperty("status", "ready")
             else:
                 size_mb = int(MODEL_PACKS[key].get("download_size_mb", 0))
                 pill.setText(f"Download ~{size_mb} MB")
+                pill.setProperty("status", "download")
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
             card.style().unpolish(card)
             card.style().polish(card)
 
         if self._is_downloading:
             self.primary_btn.setEnabled(False)
+            self._set_primary_variant("primary")
             self.primary_btn.setText("Downloading...")
             self.cancel_btn.setText("Cancel Download")
             return
@@ -1333,11 +1364,14 @@ class ModelSwitcherDialog(QDialog):
         self.primary_btn.setEnabled(True)
         if self._is_installed(self._selected_model):
             if self._selected_model == self._current_model:
-                self.primary_btn.setText(f"Keep {self._selected_model}")
+                self._set_primary_variant("secondary")
+                self.primary_btn.setText("Done")
             else:
+                self._set_primary_variant("primary")
                 self.primary_btn.setText(f"Switch to {self._selected_model}")
         else:
             size_mb = int(MODEL_PACKS[self._selected_model].get("download_size_mb", 0))
+            self._set_primary_variant("primary")
             self.primary_btn.setText(f"Download & Switch (~{size_mb} MB)")
 
     def _select_model(self, model_key: str) -> None:

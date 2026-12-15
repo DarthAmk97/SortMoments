@@ -36,7 +36,7 @@ A free, open-source desktop application that automatically groups your photos by
 ### Option 1: Download Pre-built Executable (Recommended)
 
 1. Download `SortMoments.exe` from [sortmoments.com](https://sortmoments.com) or [GitHub Releases](https://github.com/DarthAmk97/SortMoments/releases)
-   - For large libraries (speedups, crash-safe resume, merge threshold slider & switchable `antelopev2` backbone), grab the **[v1.1 (beta) Windows build](https://github.com/DarthAmk97/SortMoments/releases/tag/v1.1-beta)**
+   - Latest Windows build: **[Sort Moments v1.2.0](https://github.com/DarthAmk97/SortMoments/releases/tag/v1.2.0)** (smarter face grouping, large-library speedups, crash-safe resume, merge threshold slider & switchable `antelopev2` backbone)
 2. Run the executable (no installation required)
 3. Drag & drop a folder containing your photos anywhere onto the window
 4. Click **Start Organizing**

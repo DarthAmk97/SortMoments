@@ -1,3 +1,4 @@
+import math
 import os
 import shutil
 import sys
@@ -496,6 +497,242 @@ class FormatsAndPipelineTests(unittest.TestCase):
         self.assertEqual(len(after_dismiss), 1)
         self.assertEqual(after_dismiss[0]["left"], "rename_2")
         self.assertEqual(after_dismiss[0]["right"], "rename_0")
+
+    def test_filter_faces_inner_sharpness_and_election_floors(self):
+        from sortmoments.pipeline import filter_faces
+
+        img = np.full((360, 480, 3), 120, dtype=np.uint8)
+        # 1) Genuine crisp textured face box [20, 20, 140, 140]
+        for y in range(20, 140, 2):
+            img[y, 20:140] = 220 if (y // 2) % 2 == 0 else 40
+        for x in range(20, 140, 2):
+            img[20:140, x] = (img[20:140, x].astype(np.int32) + (60 if (x // 2) % 2 == 0 else -60)).clip(0, 255).astype(np.uint8)
+
+        # 2) Out-of-focus bokeh face [170, 20, 290, 140]: crisp outer 15% rim, smooth inner 60%
+        cv2.rectangle(img, (170, 20), (290, 140), (255, 255, 255), 3)
+        cv2.rectangle(img, (176, 26), (284, 134), (10, 10, 10), 3)
+        img[38:122, 188:272] = 130
+
+        # 3) Dark / low-confidence blob [320, 20, 440, 140]
+        img[20:140, 320:440] = 5
+
+        crisp = DetectedFace(bbox=[20, 20, 140, 140], det_score=0.88, embedding=np.ones(4, dtype=np.float32))
+        bokeh = DetectedFace(bbox=[170, 20, 290, 140], det_score=0.92, embedding=np.ones(4, dtype=np.float32))
+        low_det = DetectedFace(bbox=[320, 20, 440, 140], det_score=0.58, embedding=np.ones(4, dtype=np.float32))
+
+        # Force election via high min_face_ratio: crisp must be elected, bokeh + low_det rejected
+        elected = filter_faces(
+            [crisp, bokeh, low_det],
+            img,
+            360 * 480,
+            min_face_size=50,
+            min_confidence=0.70,
+            min_face_ratio=0.90,
+            foreground_ratio_threshold=0.05,
+            blur_threshold=50.0,
+        )
+        self.assertEqual(len(elected), 1)
+        self.assertEqual(elected[0]["bbox"].tolist(), [20, 20, 140, 140])
+        self.assertTrue(elected[0].get("elected"))
+
+        # Image with ONLY bokeh/dark/low-det junk must yield 0 elected faces
+        rejected = filter_faces(
+            [bokeh, low_det],
+            img,
+            360 * 480,
+            min_face_size=50,
+            min_confidence=0.70,
+            min_face_ratio=0.005,
+            foreground_ratio_threshold=0.05,
+            blur_threshold=50.0,
+        )
+        self.assertEqual(rejected, [])
+
+    def test_reorganize_selects_clear_centroid_aligned_representative_face(self):
+        import pickle
+        from sortmoments.checkpoint import DetectionCheckpoint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photos_dir = root / "photos"
+            photos_dir.mkdir()
+            work_dir = root / "work"
+            work_dir.mkdir()
+            out_dir = root / "out"
+
+            img_paths = []
+            for idx in range(3):
+                p = photos_dir / f"p_{idx}.jpg"
+                _write_sharp_face_png(p, face_count=1, color_hint=idx)
+                img_paths.append(p)
+
+            base = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            # Outlier profile still in cluster (cos=0.55), extreme blur=900 & huge area
+            emb_outlier = np.array([0.55, math.sqrt(1.0 - 0.55**2), 0.0, 0.0], dtype=np.float32)
+            # Crisp centroid-aligned frontal portrait
+            emb_good = np.array([0.99, math.sqrt(1.0 - 0.99**2), 0.0, 0.0], dtype=np.float32)
+
+            ckpt = DetectionCheckpoint(
+                work_dir, settings_hash="rep_test", total_images=3, input_folder=str(photos_dir), resume=False
+            )
+            ckpt.record_batch(
+                [(str(p), p.stat().st_size, p.stat().st_mtime_ns, 1, "ok") for p in img_paths],
+                [
+                    (str(img_paths[0]), 0, 10.0, 10.0, 210.0, 410.0, 80000.0, 900.0, 0.72, emb_outlier.tobytes(), ""),
+                    (str(img_paths[1]), 0, 10.0, 10.0, 130.0, 150.0, 16800.0, 145.0, 0.96, emb_good.tobytes(), ""),
+                    (str(img_paths[2]), 0, 10.0, 10.0, 130.0, 150.0, 16800.0, 25.0, 0.68, base.tobytes(), ""),
+                ],
+            )
+            ckpt.mark_completed()
+            ckpt.close()
+
+            persons, processed_folder = reorganize_by_person(
+                str(work_dir),
+                input_folder=str(photos_dir),
+                final_output_folder=str(out_dir),
+                similarity_threshold=0.50,
+            )
+            self.assertEqual(len(persons), 1)
+            with open(Path(processed_folder) / "person_rep_embeddings.pkl", "rb") as fh:
+                rep_map = pickle.load(fh)
+            rep_emb = np.asarray(rep_map["rename_0"], dtype=np.float32)
+            self.assertGreater(float(np.dot(rep_emb, emb_good)), 0.999)
+
+    def test_filter_faces_smooth_skin_tenengrad_and_frontality_rep(self):
+        import pickle
+        from sortmoments.checkpoint import DetectionCheckpoint
+        from sortmoments.fast_inference import FastFace
+        from sortmoments.pipeline import (
+            _calculate_face_frontality,
+            _calculate_face_quality_metrics,
+            _select_rep_face,
+            filter_faces,
+        )
+
+        img = np.full((500, 600, 3), 140, dtype=np.uint8)
+        # 1) Smooth-skin crisp portrait [20, 20, 140, 140]: inner_lap in [20, 50) but inner_ten >= 750
+        smooth_patch = np.tile(np.linspace(110, 175, 120, dtype=np.uint8)[None, :], (120, 1))
+        smooth_patch[40:50, 25:95] = 70
+        smooth_patch[50:60, 25:95] = 190
+        smooth_patch = cv2.GaussianBlur(smooth_patch, (5, 5), 1.3)
+        img[20:140, 20:140] = np.stack([smooth_patch] * 3, axis=-1)
+        s_lap, s_ten, _ = _calculate_face_quality_metrics(img[20:140, 20:140])
+        self.assertGreaterEqual(s_lap, 20.0)
+        self.assertLess(s_lap, 50.0)
+        self.assertGreaterEqual(s_ten, 750.0)
+
+        # 2) Soft smooth bokeh blob [170, 20, 290, 140]: inner_lap < 20 -> rejected
+        patch100 = np.tile(np.linspace(110, 175, 100, dtype=np.uint8)[None, :], (100, 1))
+        patch100[32:42, 20:80] = 65
+        patch100[42:52, 20:80] = 195
+        soft_patch = np.stack([cv2.GaussianBlur(patch100, (7, 7), 1.8)] * 3, axis=-1)
+        b_lap, _, _ = _calculate_face_quality_metrics(soft_patch)
+        self.assertLess(b_lap, 20.0)
+        img[20:120, 170:270] = soft_patch
+
+        # 3) Deep bokeh blur [310, 20, 430, 140]: low lap and low ten (< 550)
+        bokeh_patch = cv2.GaussianBlur(img[20:140, 20:140], (31, 31), 10.0)
+        img[20:140, 310:430] = bokeh_patch
+
+        # 4) Sharp patch below min_confidence (0.64 < 0.70): must be rejected honestly (no low-det bypass)
+        img[200:360, 20:180] = 140
+        for y in range(200, 360, 2):
+            img[y, 20:180] = 210 if (y // 2) % 2 == 0 else 50
+        for x in range(20, 180, 2):
+            img[200:360, x] = (img[200:360, x].astype(np.int32) + (50 if (x // 2) % 2 == 0 else -50)).clip(0, 255).astype(np.uint8)
+        good_kps = np.array([[75, 255], [125, 255], [100, 285], [80, 320], [120, 320]], dtype=np.float32)
+
+        f_smooth = FastFace(bbox=np.array([20, 20, 140, 140], dtype=np.float32), det_score=0.84, embedding=np.ones(4, dtype=np.float32))
+        f_soft_bokeh = FastFace(bbox=np.array([170, 20, 270, 120], dtype=np.float32), det_score=0.88, embedding=np.ones(4, dtype=np.float32))
+        f_deep_bokeh = FastFace(bbox=np.array([310, 20, 430, 140], dtype=np.float32), det_score=0.86, embedding=np.ones(4, dtype=np.float32))
+        f_lowdet = FastFace(bbox=np.array([20, 200, 180, 360], dtype=np.float32), det_score=0.64, kps=good_kps, embedding=np.ones(4, dtype=np.float32))
+
+        kept = filter_faces(
+            [f_smooth, f_soft_bokeh, f_deep_bokeh, f_lowdet],
+            img,
+            500 * 600,
+            min_face_size=50,
+            min_confidence=0.70,
+            min_face_ratio=0.005,
+            foreground_ratio_threshold=0.05,
+            blur_threshold=50.0,
+        )
+        kept_boxes = {tuple(item["bbox"].tolist()) for item in kept}
+        self.assertEqual(kept_boxes, {(20, 20, 140, 140)})
+
+        # Election fallback also enforces min_confidence (does not rescue det < 0.70)
+        elected = filter_faces(
+            [f_smooth, f_lowdet],
+            img,
+            500 * 600,
+            min_face_size=50,
+            min_confidence=0.70,
+            min_face_ratio=0.90,
+            foreground_ratio_threshold=0.05,
+            blur_threshold=50.0,
+        )
+        self.assertEqual([tuple(item["bbox"].tolist()) for item in elected], [(20, 20, 140, 140)])
+
+        # Verify face_quality frontality breaks ties in favor of frontal solo shot over large side hug
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photos_dir = root / "photos"
+            photos_dir.mkdir()
+            work_dir = root / "work"
+            work_dir.mkdir()
+            out_dir = root / "out"
+            p0 = photos_dir / "hug.jpg"
+            p1 = photos_dir / "solo.jpg"
+            _write_sharp_face_png(p0, face_count=1, color_hint=0)
+            _write_sharp_face_png(p1, face_count=1, color_hint=1)
+
+            emb_hug = np.array([0.96, math.sqrt(1.0 - 0.96**2), 0.0, 0.0], dtype=np.float32)
+            emb_solo = np.array([0.94, 0.0, math.sqrt(1.0 - 0.94**2), 0.0], dtype=np.float32)
+
+            ckpt = DetectionCheckpoint(work_dir, settings_hash="fr", total_images=2, input_folder=str(photos_dir), resume=False)
+            ckpt.record_batch(
+                [(str(p), p.stat().st_size, p.stat().st_mtime_ns, 1, "ok") for p in (p0, p1)],
+                [
+                    (str(p0), 0, 10.0, 10.0, 410.0, 510.0, 200000.0, 300.0, 0.88, emb_hug.tobytes(), ""),
+                    (str(p1), 0, 10.0, 10.0, 110.0, 140.0, 13000.0, 300.0, 0.88, emb_solo.tobytes(), ""),
+                ],
+                [(str(p0), 0, 0.45), (str(p1), 0, 0.99)],
+            )
+            ckpt.mark_completed()
+            ckpt.close()
+            persons, processed_folder = reorganize_by_person(
+                str(work_dir), input_folder=str(photos_dir), final_output_folder=str(out_dir), similarity_threshold=0.50
+            )
+            self.assertEqual(len(persons), 1)
+            with open(Path(processed_folder) / "person_rep_embeddings.pkl", "rb") as fh:
+                rep_map = pickle.load(fh)
+            self.assertGreater(float(np.dot(np.asarray(rep_map["rename_0"], dtype=np.float32), emb_solo)), 0.999)
+
+        # Downward pitch lowers frontality relative to level eye-contact landmarks
+        level_kps = np.array([[30, 35], [70, 35], [50, 55], [35, 78], [65, 78]], dtype=np.float32)
+        down_kps = np.array([[30, 35], [70, 35], [50, 62], [35, 75], [65, 75]], dtype=np.float32)
+        f_level = FastFace(bbox=np.array([10, 10, 90, 90], dtype=np.float32), det_score=0.90, kps=level_kps, embedding=np.ones(4, dtype=np.float32))
+        f_down = FastFace(bbox=np.array([10, 10, 90, 90], dtype=np.float32), det_score=0.90, kps=down_kps, embedding=np.ones(4, dtype=np.float32))
+        fr_level = _calculate_face_frontality(f_level, (10.0, 10.0, 90.0, 90.0), (10.0, 10.0, 90.0, 90.0))
+        fr_down = _calculate_face_frontality(f_down, (10.0, 10.0, 90.0, 90.0), (10.0, 10.0, 90.0, 90.0))
+        self.assertGreater(fr_level, fr_down + 0.15)
+
+        emb_core = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        emb_off = np.array([0.86, math.sqrt(1.0 - 0.86**2), 0.0, 0.0], dtype=np.float32)
+        meta = {
+            "downcast": {
+                "embedding": emb_core, "det_score": 0.91, "blur_value": 138.0,
+                "bbox": (0.0, 0.0, 100.0, 130.0), "face_area": 13000.0,
+                "frontality": fr_down, "source_path": "a.jpg", "face_index": 0,
+            },
+            "eyecontact": {
+                "embedding": emb_off, "det_score": 0.89, "blur_value": 204.0,
+                "bbox": (0.0, 0.0, 100.0, 130.0), "face_area": 13000.0,
+                "frontality": fr_level, "source_path": "b.jpg", "face_index": 0,
+            },
+        }
+        chosen = _select_rep_face(["downcast", "eyecontact"], ["downcast", "eyecontact"], meta)
+        self.assertEqual(chosen, "eyecontact")
 
 
 if __name__ == "__main__":

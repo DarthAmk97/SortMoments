@@ -31,6 +31,7 @@ from PyQt6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -683,13 +684,14 @@ class MainView(QWidget):
         self.kpi_strip = KpiStrip()
         ws_layout.addWidget(self.kpi_strip)
 
-        # Gallery header
-        gallery_header = QHBoxLayout()
+        # Gallery header (hidden until organized results exist)
+        self.gallery_header_widget = QWidget()
+        gallery_header = QHBoxLayout(self.gallery_header_widget)
         gallery_header.setContentsMargins(2, 4, 2, 0)
         gallery_header.setSpacing(10)
 
         self.gallery_title = QLabel("All People")
-        self.gallery_title.setFont(ui_font(17, QFont.Weight.Bold))
+        self.gallery_title.setFont(ui_font(18, QFont.Weight.Bold))
         gallery_header.addWidget(self.gallery_title)
 
         self.results_count = QLabel("")
@@ -700,12 +702,18 @@ class MainView(QWidget):
 
         gallery_header.addStretch()
 
-        # Live merge-suggestion threshold slider (50% - 98%)
+        self.gallery_controls_widget = QWidget()
+        self.gallery_controls_widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        controls_layout = QHBoxLayout(self.gallery_controls_widget)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(10)
+
         merge_slider_lbl = QLabel("Merge >=")
         merge_slider_lbl.setFont(ui_font(12, QFont.Weight.Medium))
         merge_slider_lbl.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        merge_slider_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         merge_slider_lbl.setAcceptDrops(False)
-        gallery_header.addWidget(merge_slider_lbl)
+        controls_layout.addWidget(merge_slider_lbl, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.merge_threshold_slider = QSlider(Qt.Orientation.Horizontal)
         self.merge_threshold_slider.setRange(50, 98)
@@ -713,25 +721,42 @@ class MainView(QWidget):
         self.merge_threshold_slider.setPageStep(5)
         self.merge_threshold_slider.setValue(int(self.settings.get("merge_suggestion_threshold", 80)))
         self.merge_threshold_slider.setFixedWidth(96)
+        self.merge_threshold_slider.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.merge_threshold_slider.setAcceptDrops(False)
-        self.merge_threshold_slider.setToolTip("Adjust minimum representative similarity % for merge suggestions")
+        self.merge_threshold_slider.setToolTip("Adjust minimum similarity % for merge suggestions")
         self.merge_threshold_slider.valueChanged.connect(self._on_gallery_merge_slider_changed)
-        gallery_header.addWidget(self.merge_threshold_slider)
+        controls_layout.addWidget(self.merge_threshold_slider, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.merge_threshold_pill = QLabel(f"{int(self.settings.get('merge_suggestion_threshold', 80))}%")
         self.merge_threshold_pill.setObjectName("SettingsValuePill")
+        self.merge_threshold_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.merge_threshold_pill.setFixedHeight(26)
+        self.merge_threshold_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.merge_threshold_pill.setAcceptDrops(False)
-        gallery_header.addWidget(self.merge_threshold_pill)
+        controls_layout.addWidget(self.merge_threshold_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.gallery_hint = QLabel("Click to open • Drag card onto another to merge • Hover to rename")
+        self.gallery_hint = QLabel("Drag to merge")
         self.gallery_hint.setFont(ui_font(12))
         self.gallery_hint.setStyleSheet(f"color: {COLORS['text_muted']};")
+        self.gallery_hint.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.gallery_hint.setAcceptDrops(False)
-        gallery_header.addWidget(self.gallery_hint)
+        controls_layout.addWidget(self.gallery_hint, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        ws_layout.addLayout(gallery_header)
+        gallery_header.addWidget(self.gallery_controls_widget)
+        self.gallery_header_widget.setVisible(False)
+        ws_layout.addWidget(self.gallery_header_widget)
 
-        # Scrollable People Gallery
+        # Full-width centered empty / loading placeholder
+        self.placeholder_label = QLabel("")
+        self.placeholder_label.setFont(ui_font(13))
+        self.placeholder_label.setStyleSheet(f"color: {COLORS['text_muted']}; padding: 48px 24px;")
+        self.placeholder_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder_label.setWordWrap(True)
+        self.placeholder_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.placeholder_label.setVisible(False)
+        ws_layout.addWidget(self.placeholder_label, stretch=1)
+
+        # Scrollable People Gallery (separated Suggested Merges section + PersonCard grid)
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -742,7 +767,38 @@ class MainView(QWidget):
         self.results_widget.setObjectName("ResultsGridContainer")
         self.results_widget.setStyleSheet("#ResultsGridContainer { background: transparent; }")
         self.results_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.results_layout = FlowLayout(self.results_widget, margin=2, spacing=16)
+        results_root = QVBoxLayout(self.results_widget)
+        results_root.setContentsMargins(2, 0, 2, 12)
+        results_root.setSpacing(14)
+
+        self.suggestions_section = QWidget()
+        self.suggestions_section.setVisible(False)
+        sug_col = QVBoxLayout(self.suggestions_section)
+        sug_col.setContentsMargins(0, 0, 0, 0)
+        sug_col.setSpacing(10)
+
+        sug_heading = QLabel("Suggested Merges")
+        sug_heading.setFont(ui_font(13, QFont.Weight.DemiBold))
+        sug_heading.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        sug_col.addWidget(sug_heading)
+
+        self.suggestions_grid = QWidget()
+        self.suggestions_grid.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.suggestions_layout = FlowLayout(self.suggestions_grid, margin=0, spacing=12)
+        sug_col.addWidget(self.suggestions_grid)
+
+        sug_divider = QFrame()
+        sug_divider.setObjectName("SectionDivider")
+        sug_divider.setFixedHeight(1)
+        sug_col.addSpacing(4)
+        sug_col.addWidget(sug_divider)
+        results_root.addWidget(self.suggestions_section)
+
+        self.cards_grid_widget = QWidget()
+        self.cards_grid_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.results_layout = FlowLayout(self.cards_grid_widget, margin=0, spacing=16)
+        results_root.addWidget(self.cards_grid_widget)
+        results_root.addStretch()
 
         self.scroll_area.setWidget(self.results_widget)
         self.scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
@@ -1040,8 +1096,11 @@ class MainView(QWidget):
         if self.processed_folder and os.path.exists(self.processed_folder):
             self.output_ready_changed.emit(True)
             displayed = self.load_person_folders(self.processed_folder)
+            has_group = any(name == "all_group_photos" for name, _, _ in self.all_folders)
+            people_word = "person" if displayed == 1 else "people"
+            group_part = ", 1 group folder" if has_group else ""
             self.progress_strip.set_completed(
-                f"Organized into {displayed} people / groups ({self.last_face_count} faces)"
+                f"Organized into {displayed} {people_word}{group_part} ({self.last_face_count:,} faces)"
             )
         else:
             self.output_ready_changed.emit(False)
@@ -1103,25 +1162,27 @@ class MainView(QWidget):
     def clear_results(self) -> None:
         self.visible_cards = []
         self._pending_cards = []
-        while self.results_layout.count():
-            item = self.results_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        for lay in (self.suggestions_layout, self.results_layout):
+            while lay.count():
+                item = lay.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+        self.suggestions_section.setVisible(False)
+        self.suggestions_grid.setMinimumHeight(0)
+        self.cards_grid_widget.setMinimumHeight(0)
         self.results_widget.update()
 
     def _show_placeholder(self, text: str) -> None:
         self.clear_results()
-        placeholder = QLabel(text)
-        placeholder.setFont(ui_font(13))
-        placeholder.setStyleSheet(f"color: {COLORS['text_muted']}; padding: 64px 24px;")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        placeholder.setWordWrap(True)
-        placeholder.setMinimumWidth(480)
-        self.results_layout.addWidget(placeholder)
-        self._update_layout()
+        has_folders = bool(self.all_folders)
+        self.gallery_header_widget.setVisible(has_folders)
+        self.gallery_controls_widget.setVisible(False)
+        self.scroll_area.setVisible(False)
+        self.placeholder_label.setText(text)
+        self.placeholder_label.setVisible(True)
 
     def _compute_filter_counts(self) -> dict[str, int]:
         person_folders = [entry for entry in self.all_folders if entry[0] != "all_group_photos"]
@@ -1249,8 +1310,22 @@ class MainView(QWidget):
         self.dismissed_merge_pairs.add(tuple(sorted((left_name, right_name))))
         self._render_filtered_cards()
 
-    def _make_person_card(self, folder_name: str, folder_path: str, image_count: int) -> PersonCard:
-        card = PersonCard(folder_name, folder_path, image_count)
+    def _make_person_card(
+        self,
+        folder_name: str,
+        folder_path: str,
+        image_count: int,
+        *,
+        card_width: int = PersonCard.CARD_WIDTH,
+        card_height: int = PersonCard.CARD_HEIGHT,
+    ) -> PersonCard:
+        card = PersonCard(
+            folder_name,
+            folder_path,
+            image_count,
+            card_width=card_width,
+            card_height=card_height,
+        )
         card.clicked.connect(self.folder_selected.emit)
         card.rename_requested.connect(self._on_card_rename_requested)
         card.merge_requested.connect(self.merge_requested.emit)
@@ -1332,6 +1407,11 @@ class MainView(QWidget):
         else:
             self.results_count.setText(f"•  {len(filtered)} {noun}")
 
+        self.placeholder_label.setVisible(False)
+        self.scroll_area.setVisible(True)
+        self.gallery_header_widget.setVisible(True)
+        self.gallery_controls_widget.setVisible(True)
+
         paired_names: set[str] = set()
         for sug in suggestions:
             left_name = sug["left"]
@@ -1340,14 +1420,20 @@ class MainView(QWidget):
                 continue
             l_path, l_cnt = folder_lookup[left_name]
             r_path, r_cnt = folder_lookup[right_name]
-            left_card = self._make_person_card(left_name, l_path, l_cnt)
-            right_card = self._make_person_card(right_name, r_path, r_cnt)
+            left_card = self._make_person_card(
+                left_name, l_path, l_cnt, card_width=160, card_height=200
+            )
+            right_card = self._make_person_card(
+                right_name, r_path, r_cnt, card_width=160, card_height=200
+            )
             pair_widget = MergeSuggestionPairWidget(left_card, right_card, sug["similarity_pct"])
             pair_widget.merge_clicked.connect(self.suggested_merge_requested.emit)
             pair_widget.dismiss_clicked.connect(self._on_suggestion_dismissed)
-            self.results_layout.addWidget(pair_widget)
+            self.suggestions_layout.addWidget(pair_widget)
             paired_names.add(left_name)
             paired_names.add(right_name)
+
+        self.suggestions_section.setVisible(self.suggestions_layout.count() > 0)
 
         unpaired = [
             (folder_name, folder_path, image_count)
@@ -1361,9 +1447,7 @@ class MainView(QWidget):
             card = self._make_person_card(folder_name, folder_path, image_count)
             self.results_layout.addWidget(card)
 
-        self.results_layout.invalidate()
-        self.results_widget.adjustSize()
-        self.results_widget.updateGeometry()
+        self._update_layout()
         QTimer.singleShot(0, self._update_layout)
 
     def _on_scroll_value_changed(self, value: int) -> None:
@@ -1423,13 +1507,27 @@ class MainView(QWidget):
         self._update_layout()
 
     def _update_layout(self) -> None:
+        vw = max(100, self.scroll_area.viewport().width() - 4)
+        if self.suggestions_section.isVisible() and self.suggestions_layout.count() > 0:
+            self.suggestions_layout.setGeometry(QRect(0, 0, vw, 0))
+            self.suggestions_grid.setMinimumHeight(max(0, self.suggestions_layout.heightForWidth(vw)))
+            self.suggestions_layout.invalidate()
+            self.suggestions_grid.adjustSize()
+            self.suggestions_grid.updateGeometry()
+        else:
+            self.suggestions_grid.setMinimumHeight(0)
+
         if self.results_layout.count() > 0:
-            vw = self.scroll_area.viewport().width()
-            if vw > 100:
-                self.results_layout.setGeometry(QRect(0, 0, vw, 0))
+            self.results_layout.setGeometry(QRect(0, 0, vw, 0))
+            self.cards_grid_widget.setMinimumHeight(max(0, self.results_layout.heightForWidth(vw)))
             self.results_layout.invalidate()
-            self.results_widget.adjustSize()
-            self.results_widget.updateGeometry()
+            self.cards_grid_widget.adjustSize()
+            self.cards_grid_widget.updateGeometry()
+        else:
+            self.cards_grid_widget.setMinimumHeight(0)
+
+        self.results_widget.adjustSize()
+        self.results_widget.updateGeometry()
 
 
 # ---------------------------------------------------------------------------
@@ -1453,11 +1551,6 @@ class SortMomentsApp(QMainWindow):
         self._init_ui()
         self._apply_initial_settings()
         self._check_dependencies()
-        self._attention_timer = QTimer(self)
-        self._attention_timer.setSingleShot(True)
-        self._attention_timer.setInterval(1200)
-        self._attention_timer.timeout.connect(self.sidebar.trigger_model_badge_attention)
-        self._attention_timer.start()
         if is_running_as_admin():
             APP_LOGGER.warning(
                 "Running with Administrator privileges — Windows UIPI blocks Explorer drag-and-drop into elevated apps."

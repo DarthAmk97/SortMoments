@@ -1,6 +1,6 @@
 """
 Sort Moments UI theme tokens, scoped QSS stylesheet, resource resolution,
-and custom QPainter vector iconography (Astra 6.3 dark slate craft).
+and custom QPainter vector iconography (Quiet Darkroom Proofing Table).
 """
 
 from __future__ import annotations
@@ -22,39 +22,60 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QCheckBox, QStyle, QStyleOptionButton
 
 COLORS = {
-    # Surfaces
-    "bg_primary": "#09090b",
-    "bg_canvas": "#09090b",
-    "bg_secondary": "#0e0e12",
-    "bg_sidebar": "#0e0e12",
-    "bg_topbar": "#0e0e12",
-    "bg_card": "#131318",
-    "bg_tertiary": "#1a1a21",
-    "bg_hover": "#1a1a21",
-    "bg_elevated": "#22222b",
-    # Text
-    "text_primary": "#f4f4f5",
-    "text_secondary": "#a1a1aa",
-    "text_muted": "#71717a",
-    # Accents & Semantics
-    "accent": "#8b5cf6",
-    "accent_hover": "#a78bfa",
-    "accent_light": "#7c3aed",
-    "accent_soft": "rgba(139, 92, 246, 0.14)",
-    "accent_border": "rgba(139, 92, 246, 0.45)",
-    "success": "#10b981",
-    "success_fill": "#059669",
+    # Neutral darkroom graphite surfaces (zero indigo cast)
+    "bg_primary": "#0b0b0d",
+    "bg_canvas": "#0b0b0d",
+    "bg_secondary": "#101013",
+    "bg_sidebar": "#101013",
+    "bg_topbar": "#101013",
+    "bg_card": "#16161a",
+    "bg_pair": "#131317",
+    "bg_tertiary": "#1f1f25",
+    "bg_hover": "#1f1f25",
+    "bg_elevated": "#282830",
+    "bg_log": "#08080a",
+    # High-legibility inks (>= 4.5:1 WCAG AA on all card/control surfaces)
+    "text_primary": "#f3f4f6",
+    "text_secondary": "#b0b3bd",
+    "text_muted": "#8f939f",
+    "text_on_accent": "#ffffff",
+    # Optical steel-blue accent (grounded in logo.svg)
+    "accent": "#1e6b8c",
+    "accent_hover": "#247ea3",
+    "accent_deep": "#16536e",
+    "accent_ink": "#6ebce0",
+    "accent_soft": "rgba(30, 107, 140, 0.16)",
+    "accent_soft_strong": "rgba(30, 107, 140, 0.26)",
+    "accent_border": "rgba(110, 188, 224, 0.42)",
+    "accent_border_subtle": "rgba(110, 188, 224, 0.28)",
+    "border_focus": "#4ba3cc",
+    # Semantic statuses
+    "success": "#05825f",
+    "success_fill": "#047857",
     "success_hover": "#34d399",
     "success_soft": "rgba(16, 185, 129, 0.14)",
+    "success_border": "rgba(52, 211, 153, 0.34)",
     "warning": "#f59e0b",
-    "warning_soft": "rgba(245, 158, 11, 0.14)",
-    "danger": "#ef4444",
-    "danger_fill": "#dc2626",
-    "danger_soft": "rgba(239, 68, 68, 0.14)",
-    # Hairlines
+    "warning_text": "#fbbf24",
+    "warning_soft": "rgba(245, 158, 11, 0.08)",
+    "warning_border": "rgba(245, 158, 11, 0.24)",
+    "danger": "#dc2626",
+    "danger_fill": "#b91c1c",
+    "danger_text": "#fca5a5",
+    "danger_soft": "rgba(220, 38, 38, 0.12)",
+    "danger_border": "rgba(248, 113, 113, 0.35)",
+    # Hairlines, overlays & scrollbars
     "border": "rgba(255, 255, 255, 0.08)",
+    "border_subtle": "rgba(255, 255, 255, 0.06)",
     "border_light": "rgba(255, 255, 255, 0.14)",
-    "border_focus": "#8b5cf6",
+    "border_hover": "rgba(255, 255, 255, 0.22)",
+    "pill_neutral_bg": "rgba(255, 255, 255, 0.06)",
+    "hover_tint": "rgba(255, 255, 255, 0.03)",
+    "scrollbar": "rgba(255, 255, 255, 0.15)",
+    "scrollbar_hover": "rgba(255, 255, 255, 0.26)",
+    "overlay_scrim": "rgba(11, 11, 13, 0.86)",
+    "lightbox_btn_bg": "rgba(22, 22, 26, 0.86)",
+    "lightbox_btn_disabled_bg": "rgba(22, 22, 26, 0.38)",
 }
 
 
@@ -96,7 +117,7 @@ QMainWindow, QDialog {{
 }}
 
 QWidget {{
-    font-family: 'Segoe UI', 'SF Pro Display', 'Inter', -apple-system, sans-serif;
+    font-family: 'Segoe UI', 'SF Pro Display', -apple-system, sans-serif;
     color: {c['text_primary']};
 }}
 
@@ -124,19 +145,19 @@ QLabel {{
 /* Brand & Version Pill */
 #VersionPill {{
     background-color: {c['accent_soft']};
-    color: {c['accent_hover']};
-    border: 1px solid rgba(139, 92, 246, 0.28);
+    color: {c['accent_ink']};
+    border: 1px solid {c['accent_border_subtle']};
     border-radius: 6px;
     padding: 2px 6px;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
 }}
 
 #SidebarSectionLabel {{
     color: {c['text_muted']};
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.7px;
     padding: 4px 10px;
 }}
 
@@ -160,28 +181,22 @@ QPushButton[navItem="true"]:hover {{
 QPushButton[navItem="true"][active="true"] {{
     background-color: {c['accent_soft']};
     color: {c['text_primary']};
-    border: 1px solid rgba(139, 92, 246, 0.35);
+    border: 1px solid {c['accent_border_subtle']};
     font-weight: 600;
 }}
 
-#SidebarTipsCard {{
-    background-color: #111116;
-    border: 1px solid {c['border']};
-    border-radius: 10px;
-}}
-
 #NavCountBadge {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: {c['pill_neutral_bg']};
     color: {c['text_secondary']};
-    border-radius: 9px;
+    border-radius: 8px;
     padding: 1px 7px;
     font-size: 11px;
     font-weight: 600;
 }}
 
 #NavCountBadge[active="true"] {{
-    background-color: rgba(139, 92, 246, 0.25);
-    color: {c['accent_hover']};
+    background-color: {c['accent_soft_strong']};
+    color: {c['accent_ink']};
 }}
 
 /* Bottom hardware status pill */
@@ -196,29 +211,36 @@ QPushButton#ModelBadge {{
     color: {c['text_secondary']};
     border: 1px solid {c['border']};
     border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
     font-weight: 600;
-    min-height: 18px;
+    min-height: 20px;
 }}
 
 QPushButton#ModelBadge:hover {{
-    background-color: rgba(139, 92, 246, 0.22);
+    background-color: {c['accent_soft_strong']};
     color: {c['text_primary']};
-    border-color: {c['accent_hover']};
+    border-color: {c['accent_ink']};
 }}
 
 QPushButton#ModelBadge[pulse="true"] {{
-    background-color: rgba(139, 92, 246, 0.34);
-    color: #ffffff;
-    border: 1px solid {c['accent_hover']};
+    background-color: {c['accent_soft_strong']};
+    color: {c['text_on_accent']};
+    border: 1px solid {c['accent_ink']};
 }}
 
 /* Top Bar Source Folder Pill & Inputs */
 #SourceFolderPill {{
     background-color: {c['bg_card']};
     border: 1px solid {c['border']};
-    border-radius: 9px;
+    border-radius: 8px;
+}}
+
+#SourceSummaryText {{
+    color: {c['text_secondary']};
+    font-size: 12px;
+    font-weight: 500;
+    padding: 0 4px;
 }}
 
 #SourceBadge {{
@@ -242,7 +264,7 @@ QPushButton#ModelBadge[pulse="true"] {{
 }}
 
 #SearchInput:focus {{
-    border-color: {c['accent']};
+    border-color: {c['border_focus']};
     background-color: {c['bg_tertiary']};
 }}
 
@@ -257,14 +279,14 @@ QLineEdit {{
 }}
 
 QLineEdit:focus {{
-    border-color: {c['accent']};
+    border-color: {c['border_focus']};
 }}
 
 /* Buttons */
 QPushButton[variant="primary"] {{
     background-color: {c['accent']};
-    color: #ffffff;
-    border: 1px solid rgba(167, 139, 250, 0.40);
+    color: {c['text_on_accent']};
+    border: 1px solid {c['accent_border']};
     border-radius: 8px;
     padding: 7px 15px;
     font-size: 13px;
@@ -281,8 +303,8 @@ QPushButton[variant="primary"]:disabled {{
 
 QPushButton[variant="success"] {{
     background-color: {c['success_fill']};
-    color: #ffffff;
-    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: {c['text_on_accent']};
+    border: 1px solid {c['success_border']};
     border-radius: 8px;
     padding: 7px 16px;
     font-size: 13px;
@@ -299,8 +321,8 @@ QPushButton[variant="success"]:disabled {{
 
 QPushButton[variant="danger"] {{
     background-color: {c['danger_fill']};
-    color: #ffffff;
-    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: {c['text_on_accent']};
+    border: 1px solid {c['danger_border']};
     border-radius: 8px;
     padding: 7px 16px;
     font-size: 13px;
@@ -326,9 +348,28 @@ QPushButton[variant="secondary"] {{
 }}
 QPushButton[variant="secondary"]:hover {{
     background-color: {c['bg_elevated']};
-    border-color: rgba(255, 255, 255, 0.22);
+    border-color: {c['border_hover']};
 }}
 QPushButton[variant="secondary"]:disabled {{
+    background-color: {c['bg_secondary']};
+    color: {c['text_muted']};
+    border-color: {c['border']};
+}}
+
+QPushButton[variant="compact"] {{
+    background-color: {c['bg_tertiary']};
+    color: {c['text_primary']};
+    border: 1px solid {c['border_light']};
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton[variant="compact"]:hover {{
+    background-color: {c['bg_elevated']};
+    border-color: {c['border_hover']};
+}}
+QPushButton[variant="compact"]:disabled {{
     background-color: {c['bg_secondary']};
     color: {c['text_muted']};
     border-color: {c['border']};
@@ -338,7 +379,7 @@ QPushButton[variant="ghost"] {{
     background-color: transparent;
     color: {c['text_secondary']};
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 8px;
     padding: 5px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -365,14 +406,14 @@ QPushButton[variant="ghost"]:disabled {{
 }}
 
 #ProgressStrip[state="error"] {{
-    background-color: rgba(239, 68, 68, 0.08);
-    border: 1px solid rgba(239, 68, 68, 0.35);
+    background-color: {c['danger_soft']};
+    border: 1px solid {c['danger_border']};
 }}
 
 #StepPill {{
     background-color: {c['accent_soft']};
-    color: {c['accent_hover']};
-    border: 1px solid rgba(139, 92, 246, 0.30);
+    color: {c['accent_ink']};
+    border: 1px solid {c['accent_border_subtle']};
     border-radius: 6px;
     padding: 2px 8px;
     font-size: 11px;
@@ -381,27 +422,34 @@ QPushButton[variant="ghost"]:disabled {{
 
 #StepPill[state="error"] {{
     background-color: {c['danger_soft']};
-    color: #fca5a5;
-    border-color: rgba(239, 68, 68, 0.35);
+    color: {c['danger_text']};
+    border-color: {c['danger_border']};
 }}
 
 #StepPill[state="done"] {{
     background-color: {c['success_soft']};
     color: {c['success_hover']};
-    border-color: rgba(16, 185, 129, 0.35);
+    border-color: {c['success_border']};
 }}
 
 #WorkspaceProgressBar {{
     background-color: {c['bg_tertiary']};
     border: none;
-    border-radius: 3px;
+    border-radius: 4px;
     max-height: 6px;
     min-height: 6px;
 }}
 
 #WorkspaceProgressBar::chunk {{
     background-color: {c['accent']};
-    border-radius: 3px;
+    border-radius: 4px;
+}}
+
+#SectionDivider {{
+    background-color: {c['border_subtle']};
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
 }}
 
 /* Person & Thumbnail Cards */
@@ -417,60 +465,52 @@ PersonCard:hover {{
 }}
 
 PersonCard[mergeTarget="true"] {{
-    background-color: rgba(139, 92, 246, 0.14);
-    border: 2px solid {c['accent']};
+    background-color: {c['accent_soft']};
+    border: 2px solid {c['accent_ink']};
 }}
 
 #MergeDropBadge {{
     background-color: {c['accent']};
-    color: #ffffff;
-    border: 1px solid {c['accent_hover']};
+    color: {c['text_on_accent']};
+    border: 1px solid {c['accent_ink']};
     border-radius: 6px;
     padding: 2px 7px;
-    font-size: 10px;
-    font-weight: 700;
-}}
-
-#MergeThumbFrame {{
-    background-color: {c['bg_tertiary']};
-    border: 1px solid {c['border_light']};
-    border-radius: 12px;
-}}
-
-#MergePairContainer {{
-    background-color: rgba(139, 92, 246, 0.07);
-    border: 1px solid rgba(139, 92, 246, 0.34);
-    border-radius: 14px;
-}}
-
-PersonCard[mergeSuggest="right"] {{
-    background-color: {c['bg_card']};
-    border: 1.5px solid rgba(139, 92, 246, 0.55);
-    border-right: 2px solid {c['accent_hover']};
-}}
-
-PersonCard[mergeSuggest="left"] {{
-    background-color: {c['bg_card']};
-    border: 1.5px solid rgba(139, 92, 246, 0.55);
-    border-left: 2px solid {c['accent_hover']};
-}}
-
-#PairMatchLabel {{
-    background-color: rgba(139, 92, 246, 0.20);
-    color: {c['accent_hover']};
-    border: 1px solid rgba(139, 92, 246, 0.36);
-    border-radius: 7px;
-    padding: 3px 9px;
     font-size: 11px;
     font-weight: 700;
 }}
 
+#MergePairContainer {{
+    background-color: {c['bg_pair']};
+    border: 1px solid {c['border_light']};
+    border-radius: 12px;
+}}
+
+PersonCard[mergeSuggest="right"], PersonCard[mergeSuggest="left"] {{
+    background-color: {c['bg_card']};
+    border: 1px solid {c['border']};
+}}
+
+PersonCard[mergeSuggest="right"]:hover, PersonCard[mergeSuggest="left"]:hover {{
+    background-color: {c['bg_hover']};
+    border-color: {c['accent_border']};
+}}
+
+#PairMatchLabel {{
+    background-color: {c['accent_soft']};
+    color: {c['accent_ink']};
+    border: 1px solid {c['accent_border_subtle']};
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
 #PairMergeButton {{
     background-color: {c['accent']};
-    color: #ffffff;
-    border: 1px solid {c['accent_hover']};
-    border-radius: 7px;
-    padding: 5px 14px;
+    color: {c['text_on_accent']};
+    border: 1px solid {c['accent_border']};
+    border-radius: 6px;
+    padding: 4px 12px;
     font-size: 12px;
     font-weight: 600;
 }}
@@ -480,44 +520,61 @@ PersonCard[mergeSuggest="left"] {{
 }}
 
 #PairDismissButton {{
-    background-color: transparent;
+    background-color: {c['bg_card']};
     color: {c['text_secondary']};
     border: 1px solid {c['border']};
-    border-radius: 7px;
-    padding: 4px 8px;
-    font-size: 12px;
-    font-weight: 600;
+    border-radius: 6px;
+    padding: 4px;
 }}
 
 #PairDismissButton:hover {{
-    background-color: {c['bg_hover']};
+    background-color: {c['bg_elevated']};
+    border-color: {c['border_light']};
     color: {c['text_primary']};
 }}
 
 #MergeCoverOption {{
-    background-color: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background-color: {c['bg_card']};
+    border: 1px solid {c['border']};
     border-radius: 10px;
 }}
 
 #MergeCoverOption:hover {{
-    background-color: rgba(255, 255, 255, 0.03);
-    border-color: rgba(255, 255, 255, 0.18);
+    background-color: {c['bg_hover']};
+    border-color: {c['border_light']};
 }}
 
 #MergeCoverOption[selected="true"] {{
-    background-color: rgba(139, 92, 246, 0.14);
-    border: 1.5px solid {c['accent']};
+    background-color: {c['accent_soft']};
+    border: 1.5px solid {c['border_focus']};
 }}
 
 #CoverPill {{
-    background-color: rgba(139, 92, 246, 0.24);
-    color: {c['accent_hover']};
-    border: 1px solid rgba(139, 92, 246, 0.42);
+    background-color: {c['pill_neutral_bg']};
+    color: {c['text_secondary']};
+    border: 1px solid {c['border']};
     border-radius: 6px;
-    padding: 1px 7px;
-    font-size: 10px;
-    font-weight: 700;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+#CoverPill[status="active"] {{
+    background-color: {c['success_soft']};
+    color: {c['success_hover']};
+    border-color: {c['success_border']};
+}}
+
+#CoverPill[status="selected"] {{
+    background-color: {c['accent_soft']};
+    color: {c['accent_ink']};
+    border-color: {c['accent_border_subtle']};
+}}
+
+#CoverPill[status="download"] {{
+    background-color: {c['accent_soft']};
+    color: {c['accent_ink']};
+    border-color: {c['accent_border_subtle']};
 }}
 
 #CardRenameButton {{
@@ -532,8 +589,8 @@ PersonCard[mergeSuggest="left"] {{
 
 #CardRenameButton:hover {{
     background-color: {c['accent']};
-    border-color: {c['accent_hover']};
-    color: #ffffff;
+    border-color: {c['accent_border']};
+    color: {c['text_on_accent']};
 }}
 
 ImageThumbnail {{
@@ -543,18 +600,8 @@ ImageThumbnail {{
 }}
 
 ImageThumbnail:hover {{
-    border-color: {c['accent']};
+    border-color: {c['border_focus']};
     background-color: {c['bg_hover']};
-}}
-
-#FormatCornerBadge {{
-    background-color: rgba(9, 9, 11, 0.78);
-    color: {c['text_primary']};
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 5px;
-    padding: 1px 5px;
-    font-size: 10px;
-    font-weight: 700;
 }}
 
 /* Folder View Header */
@@ -567,20 +614,29 @@ ImageThumbnail:hover {{
 #FolderTitleInput {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-bottom: 1px solid {c['border_light']};
+    border-radius: 6px;
     padding: 4px 10px;
     color: {c['text_primary']};
-    font-size: 17px;
+    font-size: 18px;
     font-weight: 700;
 }}
 
 #FolderTitleInput:hover {{
     background-color: {c['bg_tertiary']};
+    border: 1px solid {c['border_light']};
+    border-radius: 8px;
 }}
 
 #FolderTitleInput:focus {{
     background-color: {c['bg_tertiary']};
-    border-color: {c['accent']};
+    border: 1px solid {c['border_focus']};
+    border-radius: 8px;
+}}
+
+#FolderTitleInput[readOnly="true"] {{
+    background-color: transparent;
+    border: 1px solid transparent;
 }}
 
 /* DropZone */
@@ -591,18 +647,23 @@ DropZone {{
 }}
 
 DropZone[dragActive="true"] {{
-    background-color: rgba(139, 92, 246, 0.08);
-    border-color: {c['accent']};
+    background-color: {c['accent_soft']};
+    border-color: {c['border_focus']};
 }}
 
-#FormatChip {{
-    background-color: {c['bg_tertiary']};
+#DropZoneFormats {{
     color: {c['text_secondary']};
-    border: 1px solid {c['border']};
-    border-radius: 6px;
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.4px;
+}}
+
+#AdminNotice {{
+    color: {c['warning_text']};
+    background-color: {c['warning_soft']};
+    border: 1px solid {c['warning_border']};
+    border-radius: 8px;
+    padding: 6px 12px;
 }}
 
 /* Settings & Diagnostics Cards */
@@ -614,8 +675,8 @@ DropZone[dragActive="true"] {{
 
 #SettingsValuePill {{
     background-color: {c['accent_soft']};
-    color: {c['accent_hover']};
-    border: 1px solid rgba(139, 92, 246, 0.30);
+    color: {c['accent_ink']};
+    border: 1px solid {c['accent_border_subtle']};
     border-radius: 6px;
     padding: 3px 9px;
     font-size: 12px;
@@ -625,21 +686,21 @@ DropZone[dragActive="true"] {{
 QSlider::groove:horizontal {{
     height: 6px;
     background: {c['bg_tertiary']};
-    border-radius: 3px;
+    border-radius: 4px;
 }}
 
 QSlider::sub-page:horizontal {{
     background: {c['accent']};
-    border-radius: 3px;
+    border-radius: 4px;
 }}
 
 QSlider::handle:horizontal {{
-    background: #ffffff;
+    background: {c['text_on_accent']};
     border: 2px solid {c['accent']};
     width: 16px;
     height: 16px;
     margin: -6px 0;
-    border-radius: 9px;
+    border-radius: 8px;
 }}
 
 QSpinBox {{
@@ -654,7 +715,7 @@ QSpinBox {{
 }}
 
 QSpinBox:focus {{
-    border-color: {c['accent']};
+    border-color: {c['border_focus']};
 }}
 
 QSpinBox::up-button, QSpinBox::down-button {{
@@ -664,16 +725,16 @@ QSpinBox::up-button, QSpinBox::down-button {{
 }}
 
 QSpinBox::up-button {{
-    border-top-right-radius: 7px;
+    border-top-right-radius: 8px;
     border-bottom: 1px solid {c['border']};
 }}
 
 QSpinBox::down-button {{
-    border-bottom-right-radius: 7px;
+    border-bottom-right-radius: 8px;
 }}
 
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
-    background-color: rgba(139, 92, 246, 0.35);
+    background-color: {c['accent_soft_strong']};
 }}
 
 QSpinBox::up-arrow {{
@@ -709,29 +770,36 @@ QCheckBox {{
     border-top: 1px solid {c['border']};
 }}
 
+#LightboxMetaPill {{
+    background-color: {c['bg_tertiary']};
+    color: {c['text_secondary']};
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
 #LightboxNavButton {{
-    background-color: rgba(19, 19, 24, 0.82);
+    background-color: {c['lightbox_btn_bg']};
     color: {c['text_primary']};
     border: 1px solid {c['border_light']};
     border-radius: 20px;
-    font-size: 18px;
-    font-weight: 700;
 }}
 
 #LightboxNavButton:hover {{
     background-color: {c['accent']};
-    border-color: {c['accent_hover']};
+    border-color: {c['accent_border']};
 }}
 
 #LightboxNavButton:disabled {{
-    background-color: rgba(19, 19, 24, 0.35);
+    background-color: {c['lightbox_btn_disabled_bg']};
     color: {c['text_muted']};
     border-color: {c['border']};
 }}
 
 #DiagnosticsLogViewer {{
-    background-color: #060608;
-    color: #d4d4d8;
+    background-color: {c['bg_log']};
+    color: {c['text_secondary']};
     border: 1px solid {c['border']};
     border-radius: 10px;
     padding: 10px;
@@ -740,9 +808,9 @@ QCheckBox {{
 
 /* Drag-and-drop overlay */
 DragDropOverlay {{
-    background-color: rgba(9, 9, 11, 0.84);
-    border: 2px dashed {c['accent']};
-    border-radius: 14px;
+    background-color: {c['overlay_scrim']};
+    border: 2px dashed {c['border_focus']};
+    border-radius: 12px;
 }}
 
 /* Scroll Areas & Bars */
@@ -758,13 +826,13 @@ QScrollBar:vertical {{
 }}
 
 QScrollBar::handle:vertical {{
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: {c['scrollbar']};
     border-radius: 4px;
     min-height: 36px;
 }}
 
 QScrollBar::handle:vertical:hover {{
-    background-color: rgba(255, 255, 255, 0.25);
+    background-color: {c['scrollbar_hover']};
 }}
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
@@ -780,13 +848,13 @@ QScrollBar:horizontal {{
 }}
 
 QScrollBar::handle:horizontal {{
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: {c['scrollbar']};
     border-radius: 4px;
     min-width: 36px;
 }}
 
 QScrollBar::handle:horizontal:hover {{
-    background-color: rgba(255, 255, 255, 0.25);
+    background-color: {c['scrollbar_hover']};
 }}
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
@@ -851,7 +919,6 @@ def create_vector_pixmap(
         painter.drawPath(path)
 
     elif kind == "people":
-        # Two-person grid/library glyph
         painter.drawEllipse(QRectF(3.2 * u, 3.0 * u, 4.0 * u, 4.0 * u))
         arc1 = QPainterPath()
         arc1.moveTo(2.0 * u, 13.0 * u)
@@ -896,8 +963,7 @@ def create_vector_pixmap(
         painter.drawPath(arc)
 
     elif kind == "settings":
-        # Clean horizontal equalizer sliders
-        for idx, (y, knob_x) in enumerate([(4.2, 6.0), (8.0, 10.5), (11.8, 5.5)]):
+        for _idx, (y, knob_x) in enumerate([(4.2, 6.0), (8.0, 10.5), (11.8, 5.5)]):
             painter.drawLine(QPointF(2.2 * u, y * u), QPointF(13.8 * u, y * u))
             painter.setBrush(QBrush(QColor(COLORS["bg_sidebar"])))
             painter.drawEllipse(QPointF(knob_x * u, y * u), 1.6 * u, 1.6 * u)
@@ -929,7 +995,6 @@ def create_vector_pixmap(
         painter.drawLine(QPointF(9.0 * u, 11.8 * u), QPointF(12.8 * u, 8.0 * u))
 
     elif kind == "merge":
-        # Two overlapping frames / converging merge arrow
         painter.drawRoundedRect(QRectF(2.0 * u, 2.5 * u, 6.2 * u, 6.2 * u), 1.4 * u, 1.4 * u)
         painter.drawRoundedRect(QRectF(7.8 * u, 7.3 * u, 6.2 * u, 6.2 * u), 1.4 * u, 1.4 * u)
         painter.drawLine(QPointF(5.5 * u, 11.2 * u), QPointF(9.6 * u, 4.8 * u))
@@ -969,7 +1034,7 @@ def create_vector_icon(
 def create_folder_stack_pixmap(
     width: int = 76,
     height: int = 64,
-    accent: str = COLORS["accent_hover"],
+    accent: str = COLORS["accent_ink"],
 ) -> QPixmap:
     """Draw the architectural folder + layered photo stack illustration with QPainter."""
     pixmap = QPixmap(width, height)
@@ -985,17 +1050,17 @@ def create_folder_stack_pixmap(
     painter.save()
     painter.translate(w * 0.56, h * 0.38)
     painter.rotate(8.0)
-    painter.setPen(QPen(QColor(255, 255, 255, 45), 1.4))
-    painter.setBrush(QBrush(QColor("#1e1e28")))
+    painter.setPen(QPen(QColor(255, 255, 255, 48), 1.4))
+    painter.setBrush(QBrush(QColor(COLORS["bg_tertiary"])))
     painter.drawRoundedRect(QRectF(-16, -16, 32, 26), 5, 5)
     painter.restore()
 
-    # Middle photo card with subtle violet rim and horizon peak
+    # Middle photo card with restrained steel-blue frame
     painter.save()
     painter.translate(w * 0.44, h * 0.34)
     painter.rotate(-6.0)
     painter.setPen(QPen(QColor(accent), 1.5))
-    painter.setBrush(QBrush(QColor("#171722")))
+    painter.setBrush(QBrush(QColor(COLORS["bg_card"])))
     painter.drawRoundedRect(QRectF(-17, -15, 34, 26), 5, 5)
     painter.setPen(QPen(QColor(accent), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     mountain = QPainterPath()
@@ -1032,15 +1097,15 @@ def create_folder_stack_pixmap(
     folder_path.quadTo(left, top, left + r, top)
     folder_path.closeSubpath()
 
-    painter.setPen(QPen(QColor(255, 255, 255, 85), 1.6))
-    painter.setBrush(QBrush(QColor(19, 19, 26, 235)))
+    painter.setPen(QPen(QColor(255, 255, 255, 80), 1.5))
+    painter.setBrush(QBrush(QColor(COLORS["bg_secondary"])))
     painter.drawPath(folder_path)
 
-    # Subtle accent hairline across folder lip
+    # Subtle steel-blue hairline across folder lip
     painter.setPen(QPen(QColor(accent), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(QPointF(left + 8, top + 13), QPointF(right - 8, top + 13))
 
-    # Small center plus/sparkle mark inside folder
+    # Small center plus mark inside folder
     cx, cy = w * 0.5, (top + 14 + bottom) * 0.5
     painter.setPen(QPen(QColor(255, 255, 255, 130), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(QPointF(cx - 5, cy), QPointF(cx + 5, cy))
@@ -1064,7 +1129,7 @@ def create_status_dot_pixmap(color: str, diameter: int = 8) -> QPixmap:
 
 
 class ToggleSwitch(QCheckBox):
-    """Astra 6.3 pill toggle switch (QCheckBox-compatible API)."""
+    """Compact pill toggle switch (QCheckBox-compatible API)."""
 
     def __init__(self, text: str = "", parent=None) -> None:
         super().__init__(text, parent)
@@ -1087,7 +1152,7 @@ class ToggleSwitch(QCheckBox):
 
         if self.isChecked():
             track_color = QColor(COLORS["accent"])
-            border_color = QColor(COLORS["accent_hover"])
+            border_color = QColor(COLORS["accent_ink"])
             knob_x = track_w - 17.0
         else:
             track_color = QColor(COLORS["bg_elevated"])
@@ -1099,10 +1164,9 @@ class ToggleSwitch(QCheckBox):
         painter.drawRoundedRect(track_rect, track_h / 2.0, track_h / 2.0)
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor("#ffffff")))
+        painter.setBrush(QBrush(QColor(COLORS["text_on_accent"])))
         painter.drawEllipse(QRectF(knob_x, cy - 7.0, 14.0, 14.0))
 
-        # Label text
         opt = QStyleOptionButton()
         self.initStyleOption(opt)
         text_rect = self.rect().adjusted(int(track_w) + 10, 0, 0, 0)
@@ -1135,21 +1199,21 @@ class CheckmarkBox(QCheckBox):
         box_rect = QRectF(1.0, cy - box_size / 2.0, box_size, box_size)
 
         if self.isChecked():
-            painter.setPen(QPen(QColor(COLORS["accent_hover"]), 1.0))
+            painter.setPen(QPen(QColor(COLORS["accent_ink"]), 1.0))
             painter.setBrush(QBrush(QColor(COLORS["accent"])))
-            painter.drawRoundedRect(box_rect, 4.5, 4.5)
+            painter.drawRoundedRect(box_rect, 4.0, 4.0)
 
             tick = QPainterPath()
             tick.moveTo(box_rect.left() + 4.0, box_rect.top() + 8.8)
             tick.lineTo(box_rect.left() + 7.2, box_rect.top() + 12.0)
             tick.lineTo(box_rect.left() + 13.0, box_rect.top() + 5.2)
-            painter.setPen(QPen(QColor("#ffffff"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setPen(QPen(QColor(COLORS["text_on_accent"]), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(tick)
         else:
             painter.setPen(QPen(QColor(255, 255, 255, 55), 1.2))
             painter.setBrush(QBrush(QColor(COLORS["bg_tertiary"])))
-            painter.drawRoundedRect(box_rect, 4.5, 4.5)
+            painter.drawRoundedRect(box_rect, 4.0, 4.0)
 
         text_rect = self.rect().adjusted(int(box_size) + 10, 0, 0, 0)
         painter.setPen(QColor(COLORS["text_primary"]))

@@ -341,6 +341,78 @@ def calculate_blur_value(face_img):
     return cv2.Laplacian(gray, cv2.CV_64F).var()
 
 
+def _calculate_face_quality_metrics(face_img: np.ndarray) -> tuple[float, float, float]:
+    """Compute inner-face sharpness (Laplacian, Tenengrad) and luminance.
+
+    Evaluates the central 60% of the face box (falling back to the full crop
+    if the inner box is under 4px) so sharp hair, background edges, or clothing
+    embroidery at bbox borders cannot mask an out-of-focus face.
+    """
+    if face_img is None or face_img.size == 0:
+        return 0.0, 0.0, 0.0
+    gray = cv2.cvtColor(face_img, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    y1 = max(0, int(round(0.20 * h)))
+    y2 = min(h, int(round(0.80 * h)))
+    x1 = max(0, int(round(0.20 * w)))
+    x2 = min(w, int(round(0.80 * w)))
+    inner = gray[y1:y2, x1:x2] if (y2 - y1 >= 4 and x2 - x1 >= 4) else gray
+    inner_lap = float(cv2.Laplacian(inner, cv2.CV_64F).var())
+    gx = cv2.Sobel(inner, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(inner, cv2.CV_64F, 0, 1, ksize=3)
+    inner_ten = float(np.mean(gx * gx + gy * gy))
+    mean_luma = float(np.mean(inner))
+    return inner_lap, inner_ten, mean_luma
+
+
+def _calculate_face_frontality(
+    face: Any,
+    proc_bbox: tuple[float, float, float, float],
+    orig_bbox: tuple[float, float, float, float],
+) -> float:
+    """Compute a frontality and pitch score in ``[0.25, 1.0]`` from 5-point landmarks."""
+    raw_kps = getattr(face, "kps", None)
+    if raw_kps is None:
+        return 1.0
+    kps = np.asarray(raw_kps, dtype=np.float32)
+    if kps.shape != (5, 2) or not np.all(np.isfinite(kps)):
+        return 1.0
+
+    k_cx, k_cy = float(np.mean(kps[:, 0])), float(np.mean(kps[:, 1]))
+    p_cx, p_cy = 0.5 * (proc_bbox[0] + proc_bbox[2]), 0.5 * (proc_bbox[1] + proc_bbox[3])
+    o_cx, o_cy = 0.5 * (orig_bbox[0] + orig_bbox[2]), 0.5 * (orig_bbox[1] + orig_bbox[3])
+    bx1, by1, bx2, by2 = (
+        proc_bbox
+        if ((k_cx - p_cx) ** 2 + (k_cy - p_cy) ** 2) <= ((k_cx - o_cx) ** 2 + (k_cy - o_cy) ** 2)
+        else orig_bbox
+    )
+    bw = max(1.0, bx2 - bx1)
+    bh = max(1.0, by2 - by1)
+
+    le, re, nose, lm, rm = kps[0], kps[1], kps[2], kps[3], kps[4]
+    ny = (kps[:, 1] - by1) / bh
+    eye_y = float(0.5 * (ny[0] + ny[1]))
+    nose_y = float(ny[2])
+    mouth_y = float(0.5 * (ny[3] + ny[4]))
+    vert_ok = (nose_y - eye_y) > 0.03 and (mouth_y - nose_y) > 0.03
+
+    eye_lr = float(re[0] - le[0]) / bw
+    d_nl = float(np.linalg.norm(nose - le))
+    d_nr = float(np.linalg.norm(nose - re))
+    yaw_sym = min(d_nl, d_nr) / max(1e-3, max(d_nl, d_nr))
+
+    if not vert_ok:
+        return 0.35
+    if eye_lr <= 0.02:
+        return 0.25
+
+    eye_mid_y = 0.5 * float(le[1] + re[1])
+    mouth_mid_y = 0.5 * float(lm[1] + rm[1])
+    pitch_r = (float(nose[1]) - eye_mid_y) / max(1.0, mouth_mid_y - eye_mid_y)
+    pitch_factor = 1.0 if pitch_r <= 0.55 else max(0.70, 1.0 - (pitch_r - 0.55) * 2.0)
+    return max(0.25, min(1.0, min(1.0, eye_lr / 0.42) * (0.45 + 0.55 * yaw_sym) * pitch_factor))
+
+
 def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
                  min_face_ratio=0.01, foreground_ratio_threshold=0.1, blur_threshold=60,
                  *, image_scale: float = 1.0, blur_mode: str = "raw_proc"):
@@ -356,10 +428,10 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
         min_confidence: Minimum detection confidence (0-1)
         min_face_ratio: Minimum face area relative to image
         foreground_ratio_threshold: Minimum ratio compared to largest face
-        blur_threshold: Minimum Laplacian variance for sharpness
+        blur_threshold: Minimum Laplacian variance for inner-face sharpness (<= 0 disables quality floors)
         image_scale: Scale ratio of ``image`` relative to original image dimensions
-        blur_mode: ``"raw_proc"`` (compare Laplacian on ``image`` directly) or
-            ``"scaled_area"`` (scale threshold/variance for downsampled images)
+        blur_mode: ``"raw_proc"`` (compare inner-face sharpness on ``image`` directly) or
+            ``"scaled_2x"`` (scale threshold 2x for heavily downsampled images)
 
     Returns:
         list: Filtered face objects with additional metadata
@@ -372,6 +444,11 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
     eff_blur_thresh = float(blur_threshold)
     if blur_mode == "scaled_2x" and sc < 0.75:
         eff_blur_thresh = float(blur_threshold) * 2.0
+    apply_quality_floor = eff_blur_thresh > 0.0
+    ten_floor = eff_blur_thresh * 11.0 if apply_quality_floor else 0.0
+    smooth_lap_floor = eff_blur_thresh * 0.40 if apply_quality_floor else 0.0
+    smooth_ten_floor = eff_blur_thresh * 15.0 if apply_quality_floor else 0.0
+    min_luma = 15.0 if apply_quality_floor else 0.0
 
     # Gather face information
     face_info = []
@@ -402,8 +479,22 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
         if face_img.size == 0 or face_img.shape[0] < min_crop_px or face_img.shape[1] < min_crop_px:
             continue
 
-        blur_value = calculate_blur_value(face_img)
-        is_blurry = blur_value < eff_blur_thresh
+        blur_value, ten_value, luma_value = _calculate_face_quality_metrics(face_img)
+        frontality = _calculate_face_frontality(
+            face,
+            (float(sx1), float(sy1), float(sx2), float(sy2)),
+            (float(x1), float(y1), float(x2), float(y2)),
+        )
+        if apply_quality_floor:
+            passes_sharp = (
+                (blur_value >= eff_blur_thresh and ten_value >= ten_floor)
+                or (blur_value >= smooth_lap_floor and ten_value >= smooth_ten_floor)
+            )
+            passes_luma = luma_value >= min_luma
+        else:
+            passes_sharp = True
+            passes_luma = True
+        is_blurry = not passes_sharp
 
         # Composite score for election system
         composite_score = (
@@ -421,6 +512,11 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
             "score": score,
             "is_blurry": is_blurry,
             "blur_value": blur_value,
+            "ten_value": ten_value,
+            "luma_value": luma_value,
+            "passes_luma": passes_luma,
+            "passes_sharp": passes_sharp,
+            "frontality": frontality,
             "composite_score": composite_score,
             "embedding": face.embedding
         })
@@ -444,23 +540,32 @@ def filter_faces(faces, image, img_area, min_face_size=80, min_confidence=0.8,
             w >= min_face_size and h >= min_face_size and
             area_ratio >= foreground_ratio_threshold and
             info["score"] >= min_confidence and
-            not info["is_blurry"]
+            info["passes_sharp"] and
+            info["passes_luma"]
         )
 
         info["filtered"] = not passes_filter
         if passes_filter:
             filtered_faces.append(info)
 
-    # Election system: if no faces pass, select best candidates
+    # Election system: if no faces pass, select best quality-gated candidates
     if not filtered_faces:
-        sorted_faces = sorted(face_info, key=lambda x: x["composite_score"], reverse=True)
-
-        if len(sorted_faces) == 1:
-            filtered_faces = [sorted_faces[0]]
-        elif len(sorted_faces) == 2:
-            filtered_faces = sorted_faces
+        if apply_quality_floor:
+            eligible_faces = [
+                info for info in face_info
+                if (
+                    info["score"] >= min_confidence
+                    and info["passes_sharp"]
+                    and info["passes_luma"]
+                    and (info["bbox"][2] - info["bbox"][0]) >= min_face_size
+                    and (info["bbox"][3] - info["bbox"][1]) >= min_face_size
+                )
+            ]
         else:
-            filtered_faces = sorted_faces[:2]
+            eligible_faces = face_info
+
+        sorted_faces = sorted(eligible_faces, key=lambda x: x["composite_score"], reverse=True)
+        filtered_faces = sorted_faces[:2]
 
         for f in filtered_faces:
             f["elected"] = True
@@ -705,6 +810,7 @@ def detect_and_embed_faces(
         pending_face_rows: list[
             tuple[str, int, float, float, float, float, float, float, float, bytes, str]
         ] = []
+        pending_quality_rows: list[tuple[str, int, float]] = []
         last_flush_mono = time.monotonic()
 
         def _maybe_flush_checkpoint(force: bool = False) -> None:
@@ -713,9 +819,10 @@ def detect_and_embed_faces(
                 return
             now = time.monotonic()
             if force or len(pending_file_rows) >= checkpoint_interval or (now - last_flush_mono) >= 3.0:
-                ckpt.record_batch(pending_file_rows, pending_face_rows)
+                ckpt.record_batch(pending_file_rows, pending_face_rows, pending_quality_rows)
                 pending_file_rows.clear()
                 pending_face_rows.clear()
+                pending_quality_rows.clear()
                 last_flush_mono = now
 
         def _record_image_result(
@@ -789,6 +896,9 @@ def detect_and_embed_faces(
                         emb_arr.tobytes(),
                         crop_path,
                     )
+                )
+                pending_quality_rows.append(
+                    (img_path, i, float(face_info.get("frontality", 1.0)))
                 )
                 kept_for_image += 1
                 faces_found += 1
@@ -885,13 +995,15 @@ def detect_and_embed_faces(
                         img_area = h * w
                         filtered_faces = filter_faces(
                             faces,
-                            original_img,
+                            processed_img,
                             img_area,
                             min_face_size=min_face_size,
                             min_confidence=min_confidence,
                             min_face_ratio=min_face_ratio,
                             foreground_ratio_threshold=foreground_ratio_threshold,
                             blur_threshold=blur_threshold,
+                            image_scale=scale,
+                            blur_mode=blur_mode,
                         )
 
                         if not filtered_faces:
@@ -997,12 +1109,16 @@ def detect_and_embed_faces(
                             face.bbox = face.bbox / scale
 
                     filtered_faces = filter_faces(
-                        faces, original_img, img_area,
+                        faces,
+                        processed_img,
+                        img_area,
                         min_face_size=min_face_size,
                         min_confidence=min_confidence,
                         min_face_ratio=min_face_ratio,
                         foreground_ratio_threshold=foreground_ratio_threshold,
-                        blur_threshold=blur_threshold
+                        blur_threshold=blur_threshold,
+                        image_scale=scale,
+                        blur_mode=blur_mode,
                     )
 
                     if not filtered_faces:
@@ -1350,6 +1466,14 @@ def _load_faces_for_reorganize(output_folder: str) -> tuple[list[str], np.ndarra
                 ORDER BY source_path ASC, face_index ASC, face_id ASC
                 """
             ).fetchall()
+            frontality_map: dict[tuple[str, int], float] = {}
+            try:
+                qrows = conn.execute(
+                    "SELECT source_path, face_index, frontality FROM face_quality"
+                ).fetchall()
+                frontality_map = {(str(sp), int(fi)): float(fr) for sp, fi, fr in qrows}
+            except sqlite3.Error:
+                frontality_map = {}
         finally:
             conn.close()
 
@@ -1374,12 +1498,78 @@ def _load_faces_for_reorganize(output_folder: str) -> tuple[list[str], np.ndarra
                 "face_area": float(row[7]),
                 "blur_value": float(row[8]),
                 "det_score": float(row[9]),
+                "frontality": frontality_map.get((src_path, face_idx), 1.0),
                 "crop_path": crop_path,
                 "embedding": arr,
             }
         return face_keys, np.vstack(emb_list).astype(np.float32, copy=False), meta_by_key
 
     return [], np.empty((0, 0), dtype=np.float32), {}
+
+
+def _select_rep_face(
+    person_face_paths: list[str],
+    candidate_paths: list[str],
+    meta_by_key: dict[str, dict[str, Any]],
+) -> str:
+    """Select the clearest, most frontal, centroid-aligned representative face."""
+    if len(candidate_paths) == 1:
+        return candidate_paths[0]
+
+    emb_vecs = []
+    for f in person_face_paths:
+        raw_emb = meta_by_key[f].get("embedding")
+        if raw_emb is not None:
+            norm_vec = _safe_normalize_vector(np.asarray(raw_emb, dtype=np.float32))
+            if norm_vec.size > 0 and float(np.linalg.norm(norm_vec)) > 0.0:
+                emb_vecs.append(norm_vec)
+
+    centroid = None
+    if emb_vecs:
+        mean_vec = np.mean(np.stack(emb_vecs, axis=0), axis=0)
+        cnorm = float(np.linalg.norm(mean_vec))
+        if cnorm > 0.0:
+            centroid = mean_vec / cnorm
+
+    has_quality = any(float(meta_by_key[f].get("blur_value", 0.0)) > 0.0 for f in candidate_paths)
+
+    def _score_candidate(face_key: str) -> tuple[float, str, int, str]:
+        rec = meta_by_key[face_key]
+        sim = 1.0
+        if centroid is not None and rec.get("embedding") is not None:
+            vec = _safe_normalize_vector(np.asarray(rec["embedding"], dtype=np.float32))
+            if vec.shape == centroid.shape and float(np.linalg.norm(vec)) > 0.0:
+                sim = max(0.05, float(np.dot(vec, centroid)))
+
+        if has_quality:
+            det = max(0.1, float(rec.get("det_score") or 1.0))
+            blur = max(1.0, float(rec.get("blur_value", 0.0)))
+            sharp_factor = 0.40 + 0.60 * math.sqrt(min(blur, 220.0) / 220.0)
+            bbox = rec.get("bbox", (0.0, 0.0, 0.0, 0.0))
+            bw = float(bbox[2]) - float(bbox[0])
+            bh = float(bbox[3]) - float(bbox[1])
+            if bw > 0.0 and bh > 0.0:
+                aspect = bh / bw
+                aspect_factor = 1.0 if aspect <= 1.65 else max(0.5, 1.65 / aspect)
+            else:
+                aspect_factor = 1.0
+            area = min(max(1.0, float(rec.get("face_area", 0.0))), 16000.0)
+            front = max(0.0, min(1.0, float(rec.get("frontality", 1.0))))
+            front_factor = 0.25 + 0.75 * front
+            score = (sim ** 3) * (det ** 2) * sharp_factor * aspect_factor * (area ** 0.125) * front_factor
+        else:
+            crop_path = rec.get("crop_path", "")
+            crop_sz = float(os.path.getsize(crop_path)) if crop_path and os.path.exists(crop_path) else 1.0
+            score = (sim ** 3) * math.sqrt(max(1.0, crop_sz))
+
+        return (
+            score,
+            str(rec.get("source_path", "")),
+            -int(rec.get("face_index", 0)),
+            face_key,
+        )
+
+    return max(candidate_paths, key=_score_candidate)
 
 
 def _extract_deferred_representative_crop(
@@ -1481,10 +1671,12 @@ def reorganize_by_person(
         elif progress_callback is not None:
             progress_callback(cur, tot, msg)
 
+    face_photo_ids = [meta_by_key[fp].get("source_path") or None for fp in face_paths]
     embs_mat = np.asarray(face_embeddings, dtype=np.float32)
     labels = cluster_face_embeddings(
         embs_mat,
         similarity_threshold=similarity_threshold,
+        photo_ids=face_photo_ids,
         progress_callback=_on_cluster_progress,
         stop_event=stop_event,
         force_ivf_k=force_ivf_k,
@@ -1599,23 +1791,10 @@ def reorganize_by_person(
                 reserved_rep.add(rep_filename.lower())
 
                 if existing_crops:
-                    rep_key = max(
-                        existing_crops,
-                        key=lambda f: (os.path.getsize(meta_by_key[f]["crop_path"]), f),
-                    )
+                    rep_key = _select_rep_face(person_face_paths, existing_crops, meta_by_key)
                     shutil.copy2(meta_by_key[rep_key]["crop_path"], rep_face_dest)
                 else:
-                    # Deferred crop mode: rank by det_score^2 * sharpness * sqrt(area) with deterministic tie-break
-                    rep_key = max(
-                        person_face_paths,
-                        key=lambda f: (
-                            (max(0.1, float(meta_by_key[f].get("det_score") or 1.0)) ** 2)
-                            * min(float(meta_by_key[f]["blur_value"]), 500.0)
-                            * math.sqrt(max(1.0, float(meta_by_key[f]["face_area"]))),
-                            meta_by_key[f]["source_path"],
-                            -int(meta_by_key[f]["face_index"]),
-                        ),
-                    )
+                    rep_key = _select_rep_face(person_face_paths, person_face_paths, meta_by_key)
                     deferred_rep_tasks.append((person_id, rep_face_dest, meta_by_key[rep_key]))
 
                 raw_emb = meta_by_key[rep_key].get("embedding")

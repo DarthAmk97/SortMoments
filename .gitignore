@@ -33,8 +33,14 @@ env/
 models/
 *.onnx
 
-# Claude settings
+# Claude & agent tool settings
 .claude/
+.agent/
+.agents/
+.codex/
+.cursor/
+.gemini/
+.opencode/
 
 # OS files
 .DS_Store

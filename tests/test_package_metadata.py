@@ -35,7 +35,7 @@ class PackageMetadataTests(unittest.TestCase):
     def test_pyproject_includes_image_plugins_version_and_pytest_pythonpath(self):
         metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-        self.assertEqual(metadata["project"]["version"], "1.1.0")
+        self.assertEqual(metadata["project"]["version"], "1.2.0")
         deps = metadata["project"]["dependencies"]
         self.assertTrue(any(dep.startswith("pillow-heif") for dep in deps), deps)
         self.assertTrue(any(dep.startswith("pillow-jxl-plugin") for dep in deps), deps)

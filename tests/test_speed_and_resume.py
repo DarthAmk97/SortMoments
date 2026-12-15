@@ -234,6 +234,220 @@ def test_clustering_exact_and_ivf_regimes(force_ivf_k):
     assert cluster_face_embeddings(embs, stop_event=ev, force_ivf_k=force_ivf_k) is None
 
 
+@pytest.mark.parametrize("force_ivf_k", [None, 8])
+def test_clustering_photo_ids_cannot_link_and_guarded_merges(force_ivf_k):
+    basis = np.eye(128, 512, dtype=np.float32)
+    rng = np.random.default_rng(77)
+    vecs = []
+    pids = []
+    tags = []
+
+    def _add(v: np.ndarray, pid: str, tag: str) -> None:
+        vn = np.asarray(v, dtype=np.float32)
+        vn = vn / np.linalg.norm(vn)
+        vecs.append(vn)
+        pids.append(pid)
+        tags.append(tag)
+
+    # 1. Lookalike A vs B + high-matching later bridge (must pick B, not break onto A)
+    v_a = basis[0]
+    v_b = 0.44 * basis[0] + math.sqrt(1.0 - 0.44**2) * basis[1]
+    v_bridge = 0.53 * basis[0] + math.sqrt(1.0 - 0.53**2) * basis[1]
+    for k in range(6):
+        _add(v_a, f"a_{k}.jpg", "A")
+    for k in range(6):
+        _add(v_b, f"b_{k}.jpg", "B")
+    _add(v_bridge, "bridge_b.jpg", "B_bridge")
+
+    # 2. Same-photo cannot-link: identical embeddings from the same photo must stay split
+    _add(basis[2], "shared_collision.jpg", "COLL_0")
+    _add(basis[2], "shared_collision.jpg", "COLL_1")
+
+    # 3. Medium-to-medium split merge (cooccur == 0, strong centroid + top3)
+    for k in range(4):
+        _add(basis[3] + 0.04 * basis[20 + k], f"c1_{k}.jpg", "C")
+    v_c2 = 0.65 * basis[3] + math.sqrt(1.0 - 0.65**2) * basis[4]
+    for k in range(4):
+        _add(v_c2 + 0.04 * basis[24 + k], f"c2_{k}.jpg", "C")
+
+    # 4. Singleton-to-singleton merge
+    _add(basis[5], "d1.jpg", "D")
+    _add(0.60 * basis[5] + 0.80 * basis[6], "d2.jpg", "D")
+
+    # 5. Lookalike medium anti-chaining guard (bridge top3~0.53, cent~0.46 -> must NOT merge)
+    for k in range(4):
+        _add(basis[7], f"e1_{k}.jpg", "E1")
+    v_e2_far = 0.40 * basis[7] + math.sqrt(1.0 - 0.40**2) * basis[8]
+    v_e2_near = 0.53 * basis[7] + math.sqrt(1.0 - 0.53**2) * basis[8]
+    for k in range(2):
+        _add(v_e2_far, f"e2_f_{k}.jpg", "E2")
+    for k in range(2):
+        _add(v_e2_near, f"e2_n_{k}.jpg", "E2")
+
+    # 6. High-similarity clusters sharing one photo_id must NOT merge
+    v_f2 = 0.82 * basis[9] + math.sqrt(1.0 - 0.82**2) * basis[10]
+    for k in range(4):
+        pid = "cooccur_f.jpg" if k == 0 else f"f1_{k}.jpg"
+        _add(basis[9], pid, "F1")
+    for k in range(4):
+        pid = "cooccur_f.jpg" if k == 0 else f"f2_{k}.jpg"
+        _add(v_f2, pid, "F2")
+
+    # Pad to >= 260 faces with distinct well-separated identities so force_ivf_k=8 activates cleanly
+    for p in range(45):
+        center = rng.standard_normal(512).astype(np.float32)
+        center[:30] = 0.0
+        center /= np.linalg.norm(center)
+        for j in range(5):
+            _add(center, f"pad_{p}_{j}.jpg", f"PAD_{p}")
+
+    embs = np.vstack(vecs)
+    labels = cluster_face_embeddings(
+        embs, similarity_threshold=0.50, photo_ids=pids, force_ivf_k=force_ivf_k
+    )
+    assert labels is not None
+
+    by_tag: dict[str, set[int]] = {}
+    by_photo: dict[str, list[int]] = {}
+    for idx, lbl in enumerate(labels.tolist()):
+        by_tag.setdefault(tags[idx], set()).add(lbl)
+        by_photo.setdefault(pids[idx], []).append(lbl)
+
+    # Zero same-photo collisions anywhere
+    for pid, pid_lbls in by_photo.items():
+        assert len(pid_lbls) == len(set(pid_lbls)), f"Same-photo collision on {pid}: {pid_lbls}"
+
+    # No-break bridge joins B, not A
+    assert len(by_tag["A"]) == 1
+    assert len(by_tag["B"]) == 1
+    assert by_tag["A"].isdisjoint(by_tag["B"])
+    assert by_tag["B_bridge"] == by_tag["B"]
+
+    # Pass 2 merges C and D, rejects lookalike E1/E2 and co-occurring F1/F2
+    assert len(by_tag["C"]) == 1
+    assert len(by_tag["D"]) == 1
+    assert len(by_tag["E1"]) == 1 and len(by_tag["E2"]) == 1
+    assert by_tag["E1"].isdisjoint(by_tag["E2"])
+    assert by_tag["F1"].isdisjoint(by_tag["F2"])
+
+
+@pytest.mark.parametrize("force_ivf_k", [None, 8])
+def test_clustering_universal_small_cluster_anti_chain_guard(force_ivf_k):
+    """Ensure a tight 2-face lookalike below top3 floor never merges regardless of order."""
+    basis = np.eye(64, 512, dtype=np.float32)
+    rng = np.random.default_rng(101)
+    vecs = []
+    pids = []
+    tags = []
+
+    def _add(v: np.ndarray, pid: str, tag: str) -> None:
+        vn = np.asarray(v, dtype=np.float32)
+        vn = vn / np.linalg.norm(vn)
+        vecs.append(vn)
+        pids.append(pid)
+        tags.append(tag)
+
+    # Boy cluster (5 faces around basis[0])
+    for k in range(5):
+        _add(basis[0] + 0.05 * basis[10 + k], f"boy_{k}.jpg", "BOY")
+
+    # Lookalike cluster (2 tight faces, ~0.73 self-sim, ~0.38 top3 to Boy < 0.425 sm_thresh, ~0.41 cent >= 0.35)
+    b_orth = math.sqrt(1.0 - 0.38**2 - 0.85**2)
+    _add(0.38 * basis[0] + 0.85 * basis[1] + b_orth * basis[2], "girl_0.jpg", "GIRL")
+    _add(0.38 * basis[0] + 0.85 * basis[1] - b_orth * basis[2], "girl_1.jpg", "GIRL")
+
+    # Reorder so girl_0 immediately follows boy_0 before the remaining boy/girl faces arrive
+    order_vecs = [vecs[0], vecs[5], vecs[6], vecs[1], vecs[2], vecs[3], vecs[4]]
+    order_pids = [pids[0], pids[5], pids[6], pids[1], pids[2], pids[3], pids[4]]
+    order_tags = [tags[0], tags[5], tags[6], tags[1], tags[2], tags[3], tags[4]]
+    vecs, pids, tags = order_vecs, order_pids, order_tags
+
+    # Pad to >= 260 faces so force_ivf_k=8 activates cleanly
+    for p in range(52):
+        c = rng.standard_normal(512).astype(np.float32)
+        c[:20] = 0.0
+        c /= np.linalg.norm(c)
+        for j in range(5):
+            _add(c, f"pad_{p}_{j}.jpg", f"PAD_{p}")
+
+    labels = cluster_face_embeddings(
+        np.vstack(vecs), similarity_threshold=0.50, photo_ids=pids, force_ivf_k=force_ivf_k
+    )
+    assert labels is not None
+    boy_lbls = {labels[i] for i, t in enumerate(tags) if t == "BOY"}
+    girl_lbls = {labels[i] for i, t in enumerate(tags) if t == "GIRL"}
+    assert len(boy_lbls) == 1
+    assert len(girl_lbls) == 1
+    assert boy_lbls.isdisjoint(girl_lbls)
+
+
+@pytest.mark.parametrize("force_ivf_k", [None, 8])
+def test_clustering_universal_consolidation_and_ivf_guards(force_ivf_k):
+    """Verify Exact & IVF parity for the 3 size-continuous universal clustering rules."""
+    basis = np.eye(128, 512, dtype=np.float32)
+    rng = np.random.default_rng(202)
+    vecs, pids, tags = [], [], []
+
+    def _add(v: np.ndarray, pid: str, tag: str) -> None:
+        vn = np.asarray(v, dtype=np.float32)
+        vn = vn / np.linalg.norm(vn)
+        vecs.append(vn)
+        pids.append(pid)
+        tags.append(tag)
+
+    # 1. Multi <-> Multi (4f vs 4f) with cent >= 0.50 and top3 >= 0.50 -> must merge
+    for k in range(2):
+        _add(0.90 * basis[0] + 0.4359 * basis[1], f"m1a_{k}.jpg", "MED_MERGE")
+    for k in range(2):
+        _add(0.90 * basis[0] - 0.4359 * basis[1], f"m1b_{k}.jpg", "MED_MERGE")
+    for k in range(2):
+        _add(0.50 * basis[0] + 0.24 * basis[1] + 0.78 * basis[2] + 0.289 * basis[3], f"m2a_{k}.jpg", "MED_MERGE")
+    for k in range(2):
+        _add(0.50 * basis[0] - 0.24 * basis[1] + 0.78 * basis[2] - 0.289 * basis[3], f"m2b_{k}.jpg", "MED_MERGE")
+
+    # 2. Small (2f) <-> Multi (5f) with self-sim 0.625, top3 ~ 0.470 >= 0.425, cent >= 0.35 -> must merge
+    sm_orth = math.sqrt(1.0 - 0.50**2 - 0.75**2)
+    _add(0.50 * basis[4] + 0.75 * basis[5] + sm_orth * basis[6], "sm_s0.jpg", "SMALL_MERGE")
+    _add(0.50 * basis[4] + 0.75 * basis[5] - sm_orth * basis[6], "sm_s1.jpg", "SMALL_MERGE")
+    for k in range(5):
+        _add(0.94 * basis[4] + 0.341 * basis[20 + k], f"sm_m_{k}.jpg", "SMALL_MERGE")
+
+    # 3. High-max single-link bridge (1f) with cent < 0.35 must NOT bridge into unrelated cluster
+    for k in range(5):
+        _add(basis[7], f"hm_c_{k}.jpg", "HMAX_A")
+    _add(0.85 * basis[7] + math.sqrt(1.0 - 0.85**2) * basis[8], "hm_outlier.jpg", "HMAX_A")
+    _add(0.24 * basis[7] + 0.85 * basis[8] + math.sqrt(max(0.0, 1.0 - 0.24**2 - 0.85**2)) * basis[9], "hm_diff.jpg", "HMAX_DIFF")
+
+    # 4. Near-miss child clusters (4f vs 3f) with cent > 0.50 but top3 < 0.50 -> must NEVER merge even in IVF Phase 2
+    for k in range(4):
+        _add(0.97 * basis[10] + 0.243 * basis[40 + k], f"ch1_{k}.jpg", "CHILD_A")
+    _add(0.49 * basis[10] + 0.70 * basis[11] + 0.519 * basis[12], "ch2_0.jpg", "CHILD_B")
+    _add(0.49 * basis[10] + 0.70 * basis[11] - 0.519 * basis[12], "ch2_1.jpg", "CHILD_B")
+    _add(0.49 * basis[10] + 0.872 * basis[11], "ch2_2.jpg", "CHILD_B")
+
+    # Pad to >= 260 faces so force_ivf_k=8 activates cleanly
+    for p in range(52):
+        c = rng.standard_normal(512).astype(np.float32)
+        c[:45] = 0.0
+        c /= np.linalg.norm(c)
+        for j in range(5):
+            _add(c, f"pad_{p}_{j}.jpg", f"PAD_{p}")
+
+    labels = cluster_face_embeddings(
+        np.vstack(vecs), similarity_threshold=0.50, photo_ids=pids, force_ivf_k=force_ivf_k
+    )
+    assert labels is not None
+    by_tag = {
+        tag: {int(labels[i]) for i, t in enumerate(tags) if t == tag}
+        for tag in ("MED_MERGE", "SMALL_MERGE", "HMAX_A", "HMAX_DIFF", "CHILD_A", "CHILD_B")
+    }
+    assert len(by_tag["MED_MERGE"]) == 1
+    assert len(by_tag["SMALL_MERGE"]) == 1
+    assert by_tag["HMAX_A"].isdisjoint(by_tag["HMAX_DIFF"])
+    assert len(by_tag["CHILD_A"]) == 1 and len(by_tag["CHILD_B"]) == 1
+    assert by_tag["CHILD_A"].isdisjoint(by_tag["CHILD_B"])
+
+
 # ---------------------------------------------------------------------------
 # Independent Full Copies (No Hard Links) & Vectorized Merge Suggestions
 # ---------------------------------------------------------------------------

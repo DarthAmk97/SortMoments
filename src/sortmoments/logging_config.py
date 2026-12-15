@@ -46,7 +46,7 @@ def _read_app_version() -> str:
 
         return metadata.version("sortmoments")
     except Exception:
-        return "1.1.0"
+        return "1.2.0"
 
 
 APP_VERSION: str = _read_app_version()
